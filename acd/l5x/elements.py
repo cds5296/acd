@@ -15,6 +15,8 @@ from acd.l5x.safety_networks import decode as decode_safety_networks, port_attri
 from acd.l5x.module_descriptor import ModuleDescriptorError, read_module_descriptor
 from loguru import logger as log
 
+from loguru import logger as log
+
 from acd.l5x.catalog_numbers import CATALOG_NUMBERS, catalog_number_for_identity
 from acd.l5x.port_structures import PORT_STRUCTURES
 from acd.record.rx import LegacyRxGeneric, RxGeneric
@@ -2772,11 +2774,16 @@ class ProgramBuilder(L5xElementBuilder):
 
         name, record_type, record = row
         prog_record = bytes(record)
-        r = RxGeneric.from_bytes(prog_record)
+        reason = None
+        try:
+            r = RxGeneric.from_bytes(prog_record)
+        except (EOFError, ValueError, struct.error) as exc:
+            reason = f"Unreadable program descriptor: {exc}"
+            r = None
 
         # --- MainRoutineName and FaultRoutineName from extended records ---
         # ext[0x12D] = MainRoutine object_id, ext[0x066] = FaultRoutine object_id
-        exts: Dict[int, bytes] = {e.attribute_id: bytes(e.value) for e in r.extended_records}
+        exts: Dict[int, bytes] = {e.attribute_id: bytes(e.value) for e in getattr(r, 'extended_records', ())}
         main_routine_name: Union[str, None] = None
         fault_routine_name: Union[str, None] = None
         if 0x12D in exts and len(exts[0x12D]) >= 4:
@@ -2855,6 +2862,9 @@ class ProgramBuilder(L5xElementBuilder):
                        disabled, sync_redundancy, "false", tags, routines)
         from acd.l5x.execution_class import source_class
         program.cls = source_class(getattr(r, 'record_format_version', None), ext01, 'program')
+        if reason is not None:
+            program.test_edits = program.disabled = program.use_as_folder = None
+            program._descriptor_problem = reason
         return program
 
 
@@ -3173,10 +3183,21 @@ class ControllerBuilder(L5xElementBuilder):
         self._cur.execute(
             "SELECT comp_name, record FROM comps WHERE parent_id=" + str(_program_collection_object_id)
         )
-        comment_id_to_program: Dict[int, str] = {
-            _program_schedule_id(bytes(rec)): pname
-            for pname, rec in self._cur.fetchall()
-        }
+        comment_id_to_program: Dict[int, str] = {}
+        for pname, rec in self._cur.fetchall():
+            try:
+                comment_id_to_program[_program_schedule_id(bytes(rec))] = pname
+            except (EOFError, ValueError, struct.error) as e:
+                # Same corrupt-comps-record case ProgramBuilder.build() above
+                # already tolerates (a program whose extended-attribute list
+                # can't be parsed at all). This program just won't be
+                # resolvable as a task's scheduled program -- better than
+                # losing the whole project's export over one bad record.
+                log.warning(
+                    f"Program '{pname}': couldn't determine its task-schedule "
+                    f"ID ({type(e).__name__}: {e}) -- it won't appear in any "
+                    "task's scheduled-program list"
+                )
 
         # Get the Task Collection and build Tasks
         self._cur.execute(
