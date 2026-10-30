@@ -83,6 +83,8 @@ def assess(project):
     owners = [('Program', p) for p in controller.programs] + [('AOI', a) for a in controller.aois]
     for scope, owner in owners:
         for routine in owner.routines:
+            if getattr(routine, '_read_problem', None):
+                add('unreadable-aoi-routine' if scope == 'AOI' else 'unreadable-routine', owner.name + '/' + routine.name, routine._read_problem)
             if routine.type not in ('RLL', 'ST'):
                 add('routine-body', owner.name + '/' + routine.name, 'Unsupported executable routine type ' + routine.type)
             for number, text in enumerate(routine.rungs):
