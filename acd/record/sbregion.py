@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from sqlite3 import Cursor
 from typing import Dict, Optional
 
+from loguru import logger as log
+
 from acd.database.dbextract import DatRecord
 
 from acd.generated.sbregion.fafa_sbregions import FafaSbregions
@@ -43,7 +45,7 @@ class SbRegionRecord:
         return sb_rec
 
     @staticmethod
-    def parse(dat_record: DatRecord, name_lookup: Dict[int, str], ast_rung_keys=None) -> Optional[tuple]:
+    def parse(dat_record: DatRecord, name_lookup: Dict[int, str], ast_rung_keys=None, unreadable=None) -> Optional[tuple]:
         if dat_record.identifier != 64250:
             return None
         r = FafaSbregions.from_bytes(dat_record.record.record_buffer)
@@ -56,7 +58,20 @@ class SbRegionRecord:
             ast_rung_keys[oid] = key
         if r.header.language_type not in ("Rung NT", "REGION NT"):
             return None
-        text = r.record_buffer.decode("utf-16-le").rstrip("\x00")
+        try:
+            text = r.record_buffer.decode("utf-16-le").rstrip("\x00")
+        except UnicodeDecodeError:
+            # Source-protected routines (e.g. AOIs with source protection
+            # enabled) store encrypted bytes here rather than UTF-16 text.
+            # Skip the record so the rest of the project still converts.
+            log.warning(
+                f"Skipping SbRegion record {r.header.identifier} "
+                f"({r.header.language_type}): content is not UTF-16 text, "
+                f"routine is likely source protected"
+            )
+            if unreadable is not None:
+                unreadable.append(r.header.identifier)
+            return None
         text = re.sub(r"@([0-9a-fA-F]{1,8})@",
                       lambda match: name_lookup.get(int(match[1], 16), match[0]), text)
         return (r.header.identifier, text, "")

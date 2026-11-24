@@ -189,7 +189,8 @@ class ExportL5x:
         )
         sb_region_db = DbExtract(os.path.join(self._temp_dir, "SbRegion.Dat")).read()
         self._rung_keys = {}
-        rung_tuples = [t for record in sb_region_db.records.record if (t := SbRegionRecord.parse(record, name_lookup, self._rung_keys)) is not None]
+        self._unreadable_rungs = []
+        rung_tuples = [t for record in sb_region_db.records.record if (t := SbRegionRecord.parse(record, name_lookup, self._rung_keys, self._unreadable_rungs)) is not None]
         self._cur.executemany("INSERT INTO rungs VALUES (?,?,?)", rung_tuples)
         self._db.commit()
 
@@ -319,6 +320,17 @@ class ExportL5x:
         ).build()
         project.controller = self.controller
         project.conversion_notes = list(self._st_notes)
+        project._rung_read_issues = []
+        for oid in self._unreadable_rungs:
+            owners = self._cur.execute(
+                "SELECT owner.comp_name, routine.comp_name FROM region_map rm "
+                "JOIN comps routine ON rm.parent_id=routine.object_id "
+                "JOIN comps collection ON routine.parent_id=collection.object_id "
+                "JOIN comps owner ON collection.parent_id=owner.object_id WHERE rm.object_id=?", (oid,)
+            ).fetchall()
+            location = '/'.join(owners[0]) if len(owners) == 1 else 'SbRegion'
+            project._rung_read_issues.append(dict(code='unreadable-rung', object_id=oid, owner=location,
+                                                  reason='Rung text is not readable UTF-16'))
         project._st_diagnostics = list(self._st_diagnostics)
         project._raw_files = self._raw_files
         project._file_order = self._file_order
