@@ -147,6 +147,15 @@ _LIST_SECTION_NAMES = {
 }
 
 
+def _declarations_for_export(section, items):
+    if section in ("tags", "routines") and all(
+        isinstance(getattr(item, "name", None), str) and item.name.isascii()
+        for item in items
+    ):
+        return sorted(items, key=lambda item: item.name.upper())
+    return items
+
+
 @dataclass
 class L5xElement:
     _name: str
@@ -168,7 +177,7 @@ class L5xElement:
                     if attribute in _LIST_SECTION_NAMES:
                         section_name = _LIST_SECTION_NAMES[attribute]
                         new_child_list: List[str] = []
-                        for element in attribute_value:
+                        for element in _declarations_for_export(attribute, attribute_value):
                             if isinstance(element, L5xElement):
                                 if getattr(element, "_l5x_exclude", False):
                                     continue
@@ -1162,7 +1171,7 @@ class Controller(L5xElement):
         items = getattr(self, field_name, None) or []
         if not items:
             return f"<{tag_name}/>"
-        inner = "".join(item.to_xml() for item in items)
+        inner = "".join(item.to_xml() for item in _declarations_for_export(field_name, items))
         return f"<{tag_name}>{inner}</{tag_name}>"
 
 
