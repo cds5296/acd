@@ -25,6 +25,13 @@ from acd.record.rx import LegacyRxGeneric, RxGeneric
 _XML_ILLEGAL_RE = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
 
 
+def _cdata_content(text):
+    text = text.replace('\r\n', '\n')
+    if _XML_ILLEGAL_RE.search(text) or any(0xD800 <= ord(c) <= 0xDFFF for c in text):
+        raise ValueError('Text contains a character that XML cannot represent')
+    return text.replace(']]>', ']]]]><![CDATA[>').replace('\r', ']]>&#13;<![CDATA[')
+
+
 def _escape_xml_attr(value: object) -> str:
     """Escape a value for use inside a double-quoted XML attribute.
 
@@ -36,7 +43,12 @@ def _escape_xml_attr(value: object) -> str:
     attribute value, producing non-well-formed L5X that breaks downstream XML
     parsers.
     """
-    text = _XML_ILLEGAL_RE.sub("", str(value))
+    text = str(value)
+    if _XML_ILLEGAL_RE.search(text) or any(0xD800 <= ord(c) <= 0xDFFF for c in text):
+        import warnings
+        warnings.warn('Unrepresentable XML attribute characters were omitted; export requires review', RuntimeWarning)
+    text = _XML_ILLEGAL_RE.sub('', text)
+    text = ''.join(c for c in text if not 0xD800 <= ord(c) <= 0xDFFF)
     text = html.escape(text, quote=True)
     return text.replace("\t", "&#x9;").replace("\r", "&#xD;").replace("\n", "&#xA;")
 
@@ -211,7 +223,7 @@ class Member(L5xElement):
         base = super().to_xml()
         if not self._description:
             return base
-        desc_xml = f'<Description>\n<![CDATA[{self._description}]]>\n</Description>'
+        desc_xml = f'<Description>\n<![CDATA[{_cdata_content(self._description)}]]>\n</Description>'
         idx = base.index(">")
         return base[:idx + 1] + desc_xml + base[idx + 1:]
 
@@ -236,7 +248,7 @@ class DataType(L5xElement):
         base = super().to_xml()
         if not self._description:
             return base
-        desc_xml = f'<Description>\n<![CDATA[{self._description}]]>\n</Description>'
+        desc_xml = f'<Description>\n<![CDATA[{_cdata_content(self._description)}]]>\n</Description>'
         idx = base.index(">")
         return base[:idx + 1] + desc_xml + base[idx + 1:]
 
@@ -649,7 +661,7 @@ class LocalTag(L5xElement):
         base = super().to_xml()
         if not self._description:
             return base
-        desc_xml = f'<Description>\n<![CDATA[{self._description}]]>\n</Description>'
+        desc_xml = f'<Description>\n<![CDATA[{_cdata_content(self._description)}]]>\n</Description>'
         idx = base.index(">")
         return base[:idx + 1] + desc_xml + base[idx + 1:]
 
@@ -685,7 +697,7 @@ class Parameter(L5xElement):
         base = super().to_xml()
         if not self._description:
             return base
-        desc_xml = f'<Description>\n<![CDATA[{self._description}]]>\n</Description>'
+        desc_xml = f'<Description>\n<![CDATA[{_cdata_content(self._description)}]]>\n</Description>'
         idx = base.index(">")
         return base[:idx + 1] + desc_xml + base[idx + 1:]
 
@@ -745,7 +757,7 @@ class Module(L5xElement):
         # Optional <Description>
         desc_xml = ""
         if self._description:
-            desc_xml = f'<Description>\n<![CDATA[{self._description}]]>\n</Description>'
+            desc_xml = f'<Description>\n<![CDATA[{_cdata_content(self._description)}]]>\n</Description>'
 
         ekey = f'<EKey State="{self._ekey_state}"/>' if self._ekey_state else ""
         ports = self._build_ports_xml()
@@ -985,9 +997,9 @@ class AOI(L5xElement):
         idx = base.index(">")
         inject = ""
         if self._description:
-            inject += f'<Description>\n<![CDATA[{self._description}]]>\n</Description>'
+            inject += f'<Description>\n<![CDATA[{_cdata_content(self._description)}]]>\n</Description>'
         if self._revision_note:
-            inject += f'<RevisionNote>\n<![CDATA[{self._revision_note}]]>\n</RevisionNote>'
+            inject += f'<RevisionNote>\n<![CDATA[{_cdata_content(self._revision_note)}]]>\n</RevisionNote>'
         return base[:idx + 1] + inject + base[idx + 1:]
 
 
