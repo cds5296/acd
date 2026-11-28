@@ -1113,7 +1113,7 @@ class Controller(L5xElement):
             open_tag,
             getattr(self, "_description_xml", "<Description></Description>"),
             f'<RedundancyInfo Enabled="{redundancy_enabled_str}"/>',
-            '<Security/>',
+            getattr(self, '_security_xml', '<Security/>'),
             getattr(self, '_safety_map_xml', '<SafetyInfo/>'),
             self._section_xml("data_types", "DataTypes"),
             self._section_xml("modules", "Modules"),
@@ -3383,6 +3383,11 @@ class ControllerBuilder(L5xElementBuilder):
             except ValueError as exc:
                 module_issues.append(dict(code='module-order', owner=controller_name, reason=str(exc)))
         controller._module_issues = module_issues
+        from acd.l5x.controller_fields import change_mask
+        fields = [bytes(a.value) for a in r.extended_records if a.attribute_id == 1]
+        mask = change_mask(r.cip_type, getattr(r, 'record_format_version', None), fields)
+        if mask is not None:
+            controller._security_xml = f'<Security ChangesToDetect="{mask}"/>'
         controller._skipped_tags = skipped_tags
         from acd.l5x.controller_fields import description_xml, topology
         controller._description_xml = description_xml(comment_results)

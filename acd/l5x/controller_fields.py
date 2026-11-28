@@ -39,3 +39,13 @@ def apply_controller_slot(quick, controller):
         controller._metadata_problems.append('QuickInfo controller slot has no unique matching root module')
         return
     matches[0]._controller_slot = int(slot)
+
+
+def change_mask(record_class, revision, fields):
+    """64-bit ChangesToDetect on two verified controller descriptor layouts."""
+    sizes = {99:135,103:136}
+    if record_class != 0x8e or len(fields)!=1 or sizes.get(revision)!=len(fields[0]):
+        return None
+    value = int.from_bytes(fields[0][62:70], 'little')
+    digits = f'{value:016x}'
+    return '16#' + '_'.join(digits[i:i+4] for i in range(0,16,4))
