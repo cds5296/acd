@@ -20,6 +20,47 @@ def topology(raw):
     return 'A1/A2: Linear/DLR'
 
 
+def change_mask(record_class, revision, fields):
+    """64-bit ChangesToDetect on two verified controller descriptor layouts."""
+    sizes = {99:135,103:136}
+    if record_class != 0x8e or len(fields)!=1 or sizes.get(revision)!=len(fields[0]):
+        return None
+    value = int.from_bytes(fields[0][62:70], 'little')
+    digits = f'{value:016x}'
+    return '16#' + '_'.join(digits[i:i+4] for i in range(0,16,4))
+
+
+def matching_root(quick, controller):
+    identities = quick.findall('DeviceIdentity')
+    if quick.get('Name') != controller.name or len(identities) != 1:
+        return None
+    identity = tuple(identities[0].get(k) for k in
+                     ('VendorID', 'ProductType', 'ProductCode', 'MajorRevision', 'MinorRevision'))
+    matches = [m for m in controller.modules if m.name == m.parent_module and
+               tuple(str(x) for x in (m.vendor, m.product_type, m.product_code, m.major, m.minor)) == identity]
+    return matches[0] if len(matches) == 1 else None
+
+
+def apply_standard_5580_capabilities(quick, controller):
+    from acd.l5x.catalog_numbers import CATALOG_NUMBERS
+    root = matching_root(quick, controller)
+    if root is None:
+        return
+    # 1756-L81E through L85E are standard ControlLogix 5580 controllers.
+    # Use the original CIP identity, independently of a display catalog override.
+    product = CATALOG_NUMBERS.get((root.vendor, root.product_type, root.product_code))
+    if product not in ('1756-L81E', '1756-L82E', '1756-L83E', '1756-L84E', '1756-L85E'):
+        return
+    owners = [*controller.programs, *controller.tasks]
+    if any(getattr(owner, 'cls', None) == 'Safety' for owner in owners):
+        controller._metadata_problems.append('Safety execution class conflicts with the standard controller identity')
+        return
+    for owner in owners:
+        if getattr(owner, 'cls', None) == 'Standard':
+            owner.cls = None
+    controller._omit_embedded_ethernet = getattr(controller, '_verified_redundancy_enabled', False)
+
+
 def apply_controller_slot(quick, controller):
     """Attach the chassis slot only to the matching self-parented controller."""
     slots = quick.findall('ControllerSlot')
@@ -31,24 +72,11 @@ def apply_controller_slot(quick, controller):
             or not slot.isascii() or not slot.isdecimal() or len(slot) > 3 or int(slot) >= 255):
         controller._metadata_problems.append('Invalid or ambiguous QuickInfo controller slot')
         return
-    identity = tuple(identities[0].get(k) for k in
-                     ('VendorID', 'ProductType', 'ProductCode', 'MajorRevision', 'MinorRevision'))
-    matches = [m for m in controller.modules if m.name == m.parent_module and
-               tuple(str(x) for x in (m.vendor, m.product_type, m.product_code, m.major, m.minor)) == identity]
-    if len(matches) != 1:
+    root = matching_root(quick, controller)
+    if root is None:
         controller._metadata_problems.append('QuickInfo controller slot has no unique matching root module')
         return
-    matches[0]._controller_slot = int(slot)
-
-
-def change_mask(record_class, revision, fields):
-    """64-bit ChangesToDetect on two verified controller descriptor layouts."""
-    sizes = {99:135,103:136}
-    if record_class != 0x8e or len(fields)!=1 or sizes.get(revision)!=len(fields[0]):
-        return None
-    value = int.from_bytes(fields[0][62:70], 'little')
-    digits = f'{value:016x}'
-    return '16#' + '_'.join(digits[i:i+4] for i in range(0,16,4))
+    root._controller_slot = int(slot)
 
 
 def bounded_text(fields):

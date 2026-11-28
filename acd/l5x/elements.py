@@ -1143,6 +1143,8 @@ class Controller(L5xElement):
         Emit that descriptor when the root CPU has an Ethernet port; otherwise an
         empty <EthernetPorts/> (a CPU without integrated Ethernet, e.g. L74, has none).
         """
+        if getattr(self, '_omit_embedded_ethernet', False):
+            return ''
         for mod in self.modules:
             if mod.major_fault != "true":
                 continue  # not the root CPU
@@ -3391,6 +3393,8 @@ class ControllerBuilder(L5xElementBuilder):
         mask = change_mask(r.cip_type, getattr(r, 'record_format_version', None), fields)
         if mask is not None:
             controller._security_xml = f'<Security ChangesToDetect="{mask}"/>'
+        controller._verified_redundancy_enabled = (r.cip_type == 0x8e and
+            {99: 135, 103: 136}.get(r.record_format_version) == len(_ctrl_ext001) and _ctrl_ext001[14] == 1)
         controller._skipped_tags = skipped_tags
         from acd.l5x.controller_fields import description_xml, topology
         controller._description_xml = description_xml(comment_results)
@@ -3463,8 +3467,9 @@ class ProjectBuilder:
             "NoRawData L5KData DecoratedData ForceProtectedEncoding AllProjDocTrans"
         )
         if self.controller is not None:
-            from acd.l5x.controller_fields import apply_controller_slot
+            from acd.l5x.controller_fields import apply_controller_slot, apply_standard_5580_capabilities
             apply_controller_slot(rslogix_content_element, self.controller)
+            apply_standard_5580_capabilities(rslogix_content_element, self.controller)
         return RSLogix5000Content(
             target_name,
             self.controller,
