@@ -93,3 +93,25 @@ def bounded_text(fields):
     if any(ord(ch)<32 or ord(ch) in (0xfffe,0xffff) for ch in value):
         raise ValueError('Invalid character in controller setting')
     return value or None
+
+
+def apply_quick_settings(quick, controller, software_revision):
+    if matching_root(quick, controller) is None:
+        return
+    major = str(software_revision).partition('.')[0]
+    # Offline controller configuration of these fields arrived in revision 33.
+    if major.isdecimal() and int(major) == controller.major_rev and int(major) < 33:
+        controller.auto_diags_enabled = None
+        controller.web_server_enabled = None
+    records = quick.findall('RSSecurity')
+    if not records:
+        return
+    if len(records) == 1:
+        row = records[0]
+        clear_uri = all(row.get(key) == '' for key in ('SecurityAuthorityURI', 'SecondarySecurityAuthorityURI'))
+        empty_ids = ('', '{00000000-0000-0000-0000-000000000000}', '00000000-0000-0000-0000-000000000000')
+        clear_ids = all(row.get(key) in empty_ids for key in ('SecurityAuthorityGUID', 'SecondarySecurityAuthorityGUID'))
+        if row.get('SecureID') == '0' and clear_uri and clear_ids:
+            controller._security_code = '0'
+            return
+    controller._metadata_problems.append('Unverified or ambiguous RSSecurity authority configuration')

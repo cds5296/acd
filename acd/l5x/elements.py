@@ -1067,8 +1067,8 @@ class Controller(L5xElement):
     download_project_documentation_and_extended_properties: str
     download_project_custom_properties: str
     report_minor_overflow: str
-    auto_diags_enabled: str
-    web_server_enabled: str
+    auto_diags_enabled: Union[str, None]
+    web_server_enabled: Union[str, None]
     data_types: List[DataType]
     modules: List[Module]
     tags: List[Tag]
@@ -1107,13 +1107,16 @@ class Controller(L5xElement):
         idx = base.index(">")
         open_tag = base[: idx + 1]
 
+        security_code = ' Code="0"' if getattr(self, '_security_code', None) == '0' else ''
+        mask = getattr(self, '_security_mask', None)
+        change_mask = f' ChangesToDetect="{mask}"' if mask is not None else ''
         redundancy_enabled_str = "true" if self._redundancy_enabled else "false"
         # When present, Description precedes the controller configuration.
         parts = [
             open_tag,
             getattr(self, "_description_xml", "<Description></Description>"),
             f'<RedundancyInfo Enabled="{redundancy_enabled_str}"/>',
-            getattr(self, '_security_xml', '<Security/>'),
+            f'<Security{security_code}{change_mask}/>',
             getattr(self, '_safety_map_xml', '<SafetyInfo/>'),
             self._section_xml("data_types", "DataTypes"),
             self._section_xml("modules", "Modules"),
@@ -3392,7 +3395,7 @@ class ControllerBuilder(L5xElementBuilder):
         fields = [bytes(a.value) for a in r.extended_records if a.attribute_id == 1]
         mask = change_mask(r.cip_type, getattr(r, 'record_format_version', None), fields)
         if mask is not None:
-            controller._security_xml = f'<Security ChangesToDetect="{mask}"/>'
+            controller._security_mask = mask
         controller._verified_redundancy_enabled = (r.cip_type == 0x8e and
             {99: 135, 103: 136}.get(r.record_format_version) == len(_ctrl_ext001) and _ctrl_ext001[14] == 1)
         controller._skipped_tags = skipped_tags
@@ -3467,9 +3470,10 @@ class ProjectBuilder:
             "NoRawData L5KData DecoratedData ForceProtectedEncoding AllProjDocTrans"
         )
         if self.controller is not None:
-            from acd.l5x.controller_fields import apply_controller_slot, apply_standard_5580_capabilities
+            from acd.l5x.controller_fields import apply_controller_slot, apply_standard_5580_capabilities, apply_quick_settings
             apply_controller_slot(rslogix_content_element, self.controller)
             apply_standard_5580_capabilities(rslogix_content_element, self.controller)
+            apply_quick_settings(rslogix_content_element, self.controller, software_revision)
         return RSLogix5000Content(
             target_name,
             self.controller,
