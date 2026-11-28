@@ -29,7 +29,7 @@ def ordered(items):
     return sorted(items, key=lambda item: item["label"])
 
 
-def fbd_xml(cursor, routine_id):
+def fbd_xml(cursor, routine_id, paper):
     sheets = []
     next_id = 0
     for sheet in inspect(cursor, routine_id):
@@ -71,25 +71,28 @@ def fbd_xml(cursor, routine_id):
         for link in sorted(sheet["attachments"], key=lambda a: (ids[a["source"]], ids[a["destination"]])):
             content.append(element("Attachment", dict(FromID=ids[link["source"]], ToID=ids[link["destination"]])))
         sheets.append(element("Sheet", {"Number": sheet["number"]}, content or None))
-    return element("FBDContent", {}, sheets)
+    return element("FBDContent", paper, sheets)
 
 
-def attach_graphs(cursor, controller, decoder_factory):
+def attach_graphs(cursor, controller, decoder_factory, properties):
+    from acd.l5x.graph_paper import routine_paper
+    from acd.l5x.sfc_graph import chart_xml
+
     for owner in [*controller.programs, *controller.aois]:
         for routine in owner.routines:
-            if routine.type == "SFC":
-                from acd.l5x.sfc_graph import chart_xml
-                try:
-                    routine._graph_xml = chart_xml(cursor, routine._object_id, decoder_factory)
-                    routine._graph_issue = ("SFC paper settings, initial-step and expression flags, "
-                                            "action/display settings and link visibility remain unverified")
-                except (ValueError, EOFError, struct.error) as exc:
-                    routine._graph_issue = str(exc)
-            if routine.type != "FBD":
+            if routine.type not in ('FBD', 'SFC'):
                 continue
             try:
-                routine._graph_xml = fbd_xml(cursor, routine._object_id)
-                routine._graph_issue = ("FBD sheet settings, description visibility, box widths "
-                                        "and explicit execution-order settings remain unverified")
+                paper, missing = routine_paper(cursor, routine._object_id, properties)
+                if routine.type == 'FBD':
+                    routine._graph_xml = fbd_xml(cursor, routine._object_id, paper)
+                    reason = 'FBD description visibility, box widths and execution-order settings remain unverified'
+                else:
+                    routine._graph_xml = chart_xml(cursor, routine._object_id, decoder_factory, paper)
+                    reason = ('SFC initial-step and expression flags, action/display settings '
+                              'and link visibility remain unverified')
+                if missing:
+                    reason += '. Missing, ambiguous or unsupported ' + ', '.join(missing)
+                routine._graph_issue = reason
             except (ValueError, EOFError, struct.error) as exc:
                 routine._graph_issue = str(exc)
