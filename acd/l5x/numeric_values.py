@@ -61,11 +61,28 @@ def numeric_xml(kind, dimension_text, raw):
     if raw is None or len(raw) != count * width:
         raise ValueError('Missing or incorrectly sized primitive value buffer')
     numbers = [value for value, in struct.iter_unpack('<' + FORMATS[kind], raw)]
-    values = [number_text(value, kind) for value in numbers]
+    values = []
+    literals = []
+    for index, value in enumerate(numbers):
+        if kind == 'REAL' and shape and not math.isfinite(value):
+            # Read the original word: converting a NaN to a Python float can
+            # change its payload. Only these binary32 array spellings are verified.
+            word = struct.unpack_from('<I', raw, index * width)[0]
+            spelling = {
+                0x7FC00001: ('1.#QNAN', '1.#QNAN000e+000'),
+                0x7F800000: ('1.$', '1.#INF0000e+000'),
+            }.get(word)
+            if spelling is None:
+                raise ValueError('Unsupported nonfinite REAL array encoding')
+            display, literal = spelling
+        else:
+            display = number_text(value, kind)
+            literal = real_l5k(value) if kind == 'REAL' else display
+        values.append(display)
+        literals.append(literal)
     if kind == 'BOOL' and any(v not in ('0', '1') for v in values):
         raise ValueError('Invalid BOOL value')
     # L5K stores array elements in one flat sequence; Dimensions carries shape.
-    literals = [real_l5k(value) for value in numbers] if kind == 'REAL' else values
     l5k = '[' + ','.join(literals) + ']' if shape else literals[0]
     radix = 'Float' if kind in ('REAL', 'LREAL') else 'Decimal'
     if not shape:
