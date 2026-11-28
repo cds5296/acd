@@ -49,3 +49,19 @@ def change_mask(record_class, revision, fields):
     value = int.from_bytes(fields[0][62:70], 'little')
     digits = f'{value:016x}'
     return '16#' + '_'.join(digits[i:i+4] for i in range(0,16,4))
+
+
+def bounded_text(fields):
+    """Strict, little-endian controller strings; a final terminator is optional."""
+    if not fields:
+        return None
+    if len(fields)!=1:
+        raise ValueError('Ambiguous controller string')
+    value = fields[0].decode('utf-16-le')
+    if value.startswith(chr(0xfeff)):
+        value = value[1:]
+    if value.endswith(chr(0)):
+        value = value[:-1]
+    if any(ord(ch)<32 or ord(ch) in (0xfffe,0xffff) for ch in value):
+        raise ValueError('Invalid character in controller setting')
+    return value or None

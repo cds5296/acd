@@ -3017,15 +3017,18 @@ class ControllerBuilder(L5xElementBuilder):
 
         modes = {bytes(a.value) for a in r.extended_records if a.attribute_id == 0x7C}
 
-        def _decode_utf16(key):
-            raw = extended_records.get(key)
-            if raw is None or len(raw) < 2:
-                return ""
-            return bytes(raw[:-2]).decode("utf-16", errors="replace")
-
-        sfc_execution_control = _decode_utf16(0x6F)
-        sfc_restart_position = _decode_utf16(0x70)
-        sfc_last_scan = _decode_utf16(0x71)
+        from acd.l5x.controller_fields import bounded_text
+        metadata_problems = []
+        def text_setting(key, name):
+            fields = [bytes(a.value) for a in r.extended_records if a.attribute_id == key]
+            try:
+                return bounded_text(fields)
+            except ValueError as exc:
+                metadata_problems.append(f'{name}: {exc}')
+                return None
+        sfc_execution_control = text_setting(0x6f, 'SFCExecutionControl')
+        sfc_restart_position = text_setting(0x70, 'SFCRestartPosition')
+        sfc_last_scan = text_setting(0x71, 'SFCLastScan')
 
         # CommPath prefix (key 0x06A): may be in kaitai extended_records (usually empty),
         # or in the LastAttributeRecord appended after the counted records (value length
@@ -3062,7 +3065,7 @@ class ControllerBuilder(L5xElementBuilder):
             sn_raw = hex(struct.unpack("<I", extended_records[0x75])[0])[2:].zfill(8)
             project_sn = f"16#{sn_raw[:4]}_{sn_raw[4:]}"
         else:
-            project_sn = "Unknown"
+            project_sn = None
 
         raw_modified_date = struct.unpack("<Q", extended_records[0x66])[0] / 10000000
         last_modified_date = (
@@ -3391,7 +3394,7 @@ class ControllerBuilder(L5xElementBuilder):
         controller._skipped_tags = skipped_tags
         from acd.l5x.controller_fields import description_xml, topology
         controller._description_xml = description_xml(comment_results)
-        controller._metadata_problems = []
+        controller._metadata_problems = metadata_problems
         try:
             if len(modes) > 1:
                 raise ValueError("Conflicting controller Ethernet topology attributes")
