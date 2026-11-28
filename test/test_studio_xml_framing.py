@@ -23,3 +23,9 @@ def test_empty_element_only_section_has_no_text_node():
     from acd.l5x.xml_framing import studio_document
     xml = '<Controller><LocalTags></LocalTags></Controller>'
     assert '<LocalTags></LocalTags>' in studio_document(xml)
+
+def test_description_framing_keeps_split_cdata_contiguous():
+    from acd.l5x.xml_framing import studio_document
+    body = '<![CDATA[part]]]]><![CDATA[>two]]>'
+    assert studio_document('<Description>' + body + '</Description>') == (
+        '<Description>\n' + body + '\n</Description>\n')

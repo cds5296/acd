@@ -33,7 +33,10 @@ def studio_document(xml):
             parts[-1] = previous[:-1] + '/>'
             owners.pop()
         else:
-            if not gap and not empty and owners and owners[-1] in _CONTAINERS:
+            description_boundary = owners[-1:] == ['Description'] and (
+                (previous == '<Description>' and text.startswith('<![CDATA['))
+                or (close and name == 'Description' and previous.startswith('<![CDATA[')))
+            if not gap and not empty and (description_boundary or (owners and owners[-1] in _CONTAINERS)):
                 gap = '\n'
             if gap:
                 parts.append(gap)
