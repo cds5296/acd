@@ -61,14 +61,29 @@ def endpoint_suffix(tag_name, owner_oid, role):
     return None
 
 
+def ordered_connections(entries, owner, issues):
+    from itertools import groupby
+    result = []
+    for seq, seq_group in groupby(entries, key=lambda entry: entry[0]):
+        group = list(seq_group)
+        kinds = [attrs['Type'] for _, attrs, _ in group]
+        if len(group) == 2 and set(kinds) == {'SafetyInput', 'SafetyOutput'}:
+            group.sort(key=lambda entry: entry[1]['Type'] == 'SafetyOutput')
+        elif len(group) > 1:
+            issues.append(dict(code='connection-order', owner=owner, sequence=seq,
+                               reason='Unverified order of connection descriptors sharing a sequence'))
+        result.extend((attrs, refs) for _, attrs, refs in group)
+    return result
+
+
 def module_connections(cursor, oid, name):
     connections, issues, tag_links = [], [], []
     rows = cursor.execute(
-        "SELECT c.object_id,c.comp_name,c.record FROM comps p JOIN comps c ON c.parent_id=p.object_id "
+        "SELECT c.object_id,c.comp_name,c.record,c.seq_number FROM comps p JOIN comps c ON c.parent_id=p.object_id "
         "WHERE p.parent_id=? AND p.comp_name='RxMapConnectionCollection' "
-        "AND p.record_type!=512 AND c.record_type!=512 ORDER BY c.seq_number,c.object_id", (oid,)).fetchall()
-    counts = Counter(child for child, _, _ in rows)
-    for child, label, raw in rows:
+        "AND p.record_type!=512 AND c.record_type!=512 ORDER BY c.seq_number,c.rowid", (oid,)).fetchall()
+    counts = Counter(child for child, _, _, _ in rows)
+    for child, label, raw, sequence in rows:
         try:
             if counts[child] != 1:
                 raise ValueError('Duplicate connection descriptor identity')
@@ -100,12 +115,12 @@ def module_connections(cursor, oid, name):
                     suffix = endpoint_suffix(rows[0][0], oid, role) if len(rows) == 1 else None
                     if suffix is not None:
                         attrs[role + 'Suffix'] = suffix
-            connections.append((attrs, tag_ids))
+            connections.append((sequence, attrs, tag_ids))
             reason = 'Event attributes, safety settings and I/O payloads are not fully decoded'
         except (ValueError, EOFError, struct.error) as exc:
             reason = str(exc)
         issues.append(dict(code='module-connection', owner=name + '/' + label, object_id=child, reason=reason))
-    return connections, issues, tag_links
+    return ordered_connections(connections, name, issues), issues, tag_links
 
 
 def route_io_tags(controller):
