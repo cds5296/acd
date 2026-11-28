@@ -29,3 +29,14 @@ def test_description_framing_keeps_split_cdata_contiguous():
     body = '<![CDATA[part]]]]><![CDATA[>two]]>'
     assert studio_document('<Description>' + body + '</Description>') == (
         '<Description>\n' + body + '\n</Description>\n')
+
+
+def test_studio_wraps_only_after_a_complete_eleventh_attribute():
+    from acd.l5x.xml_framing import studio_document
+    attrs = ''.join(f' A{i}="x = y"' for i in range(11))
+    assert studio_document('<Module' + attrs + '/>') == '<Module' + attrs + '\n/>\n'
+    assert studio_document('<Module' + attrs + ' B="1"/>') == '<Module' + attrs + '\n B="1"/>\n'
+    short = '<Module' + attrs[:attrs.index(' A10')] + '/>'
+    assert studio_document(short) == short + '\n'
+    payload = '<![CDATA[<Module' + attrs + '/>]]>'
+    assert studio_document('<Text>' + payload + '</Text>') == '<Text>' + payload + '</Text>\n'

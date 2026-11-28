@@ -16,6 +16,22 @@ _CONTAINERS = frozenset("""
 """.split())
 
 
+_WRAPPED = frozenset(('Controller', 'Module', 'MessageParameters', 'AddOnInstructionDefinition', 'Connection', 'Step'))
+_ATTRIBUTE = re.compile(r""" [\w.:-]+=(?:"[^"]*"|'[^']*')""")
+
+
+def wrap_opening(name, token):
+    # The native serializer starts a new line after the eleventh attribute,
+    # including when only the closing delimiter remains on the next line.
+    if name not in _WRAPPED or token.count('=') < 11:
+        return token
+    attributes = list(_ATTRIBUTE.finditer(token))
+    if len(attributes) < 11:
+        return token
+    end = attributes[10].end()
+    return token if token[end:end + 1] in ('\r', '\n') else token[:end] + '\n' + token[end:]
+
+
 def studio_document(xml):
     parts = []
     owners = []
@@ -27,6 +43,8 @@ def studio_document(xml):
         match = _NAME.match(text)
         name = match[1] if match else ''
         close = text.startswith('</')
+        if not close:
+            text = wrap_opening(name, text)
         empty = (close and not gap and not previous.endswith('/>') and previous.startswith('<' + name)
                  and owners[-1:] == [name] and _NAME.match(previous)[1] == name)
         if empty and name in ('ScheduledProgram', 'Tags', 'Routine'):
