@@ -106,3 +106,15 @@ def test_real_l5k_array_keeps_source_bits_and_uses_scientific_literals():
     assert payload == '[1.25000000e+001,-0.00000000e+000,-1.25000000e-001]'
     assert struct.pack('<3f', *(float(x) for x in payload[1:-1].split(','))) == raw
     assert [x.get('Value') for x in tag.findall('.//Element')] == ['12.5', '-0', '-0.125']
+
+@pytest.mark.parametrize(('value', 'expected'), [
+    (0., '0.0'), (-0., '-0'), (99., '99.0'), (0.2, '0.2'),
+    (0.0244140625, '0.024414063'), (475346.125, '475346.13'),
+    (1e-8, '0.00000001'), (1065353216., '1.06535322e+009'),
+])
+def test_decorated_real_round_trip_and_spelling(value, expected):
+    raw = struct.pack('<f', value)
+    tag = ET.fromstring('<Tag>' + numeric_xml('REAL', None, raw) + '</Tag>')
+    text = tag.find('.//DataValue').get('Value')
+    assert text == expected
+    assert struct.pack('<f', float(text)) == raw

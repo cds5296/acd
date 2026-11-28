@@ -1,4 +1,5 @@
 """Source-backed primitive values, detached from the database before export."""
+from decimal import Decimal, ROUND_HALF_UP
 import itertools
 import math
 import re
@@ -22,11 +23,26 @@ def dimensions(text):
     return tuple(map(int, parts))
 
 
+def decorated_real(value):
+    """Shortest bounded fixed-point spelling that round-trips to this binary32."""
+    if value == 0 and math.copysign(1, value) < 0:
+        return '-0'
+    if abs(value) < 1e9:
+        exact = Decimal.from_float(value)
+        word = struct.pack('<f', value)
+        for places in range(10):
+            rounded = exact.quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP)
+            if struct.pack('<f', float(rounded)) == word:
+                text = format(rounded, 'f')
+                return text if '.' in text else text + '.0'
+    return real_l5k(value)
+
+
 def number_text(value, kind):
     if kind in ('REAL', 'LREAL'):
         if not math.isfinite(value):
             raise ValueError('Nonfinite floating-point value is unsupported')
-        return format(value, '.9g' if kind == 'REAL' else '.17g')
+        return decorated_real(value) if kind == 'REAL' else format(value, '.17g')
     return str(value)
 
 
