@@ -316,6 +316,21 @@ class ValueEncoder:
         return l5k + '<Data Format="Decorated">' + self.decorated(node, radix=radix) + '</Data>'
 
 
+def bounded_record_prefix(raw, expected):
+    from acd.record.rx import RxGeneric
+    record = RxGeneric.from_bytes(raw)
+    attrs = record.extended_records
+    if (getattr(record, 'record_format_version', None) != 36 or record.cip_type not in (0x68, 0x6a)
+            or record.count_record != 4 or len(raw) != record.len_record + 74
+            or [(a.attribute_id, a.len_value) for a in attrs] != [(1, 286), (100, 16), (101, 2)]):
+        return None
+    start = 82 + sum(8 + a.len_value for a in attrs)
+    if raw[start:start + 8] != struct.pack('<II', 0x66, expected):
+        return None
+    value = raw[start + 8:]
+    return value if len(value) == expected - 4 else None
+
+
 def attach_values(controller, cursor, layouts, problems):
     encoder = ValueEncoder(layouts, {}, {aoi.name.upper() for aoi in controller.aois})
     unresolved = []

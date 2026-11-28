@@ -32,3 +32,12 @@ def test_only_live_targets_in_same_controller_are_accepted():
         with pytest.raises(ValueError):
             target(db.cursor(),root,oid)
     db.close()
+
+
+def test_partial_config_header_retains_size_without_inventing_missing_words():
+    prefix = struct.pack('<ii', 8, 7)
+    assert config_size(prefix, 12) == 4
+    with pytest.raises(ValueError):
+        config_size(prefix, 11)
+    with pytest.raises(ValueError):
+        config_size(prefix[:3], 12)
