@@ -3376,6 +3376,12 @@ class ControllerBuilder(L5xElementBuilder):
         # reconstructed (see the tag loop above). Empty when everything parsed.
         from acd.l5x.module_profile import associate_ports
         associate_ports(controller.modules)
+        if len(modules) > 1 and all(getattr(m, '_physical_profile', None) for m in modules):
+            from acd.l5x.module_order import order_modules
+            try:
+                controller.modules = order_modules(modules)
+            except ValueError as exc:
+                module_issues.append(dict(code='module-order', owner=controller_name, reason=str(exc)))
         controller._module_issues = module_issues
         controller._skipped_tags = skipped_tags
         from acd.l5x.controller_fields import description_xml, topology
