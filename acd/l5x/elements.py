@@ -2211,7 +2211,7 @@ class TagBuilder(L5xElementBuilder):
         if declared is not None:
             constant = declared
 
-        radix = radix_enum(raw_radix)
+        radix = radix_enum(raw_radix) if raw_radix else None
         dim_parts = []
         if r.main_record.dimension_1 != 0:
             dim_parts.append(str(r.main_record.dimension_1))
