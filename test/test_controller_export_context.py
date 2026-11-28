@@ -7,12 +7,13 @@ from acd.l5x.controller_fields import apply_quick_settings
 def sample(major):
     root = N(name='Local', parent_module='Local', vendor=1, product_type=14, product_code=168,
              major=major, minor=3)
-    controller = N(name='C', major_rev=major, modules=[root], _metadata_problems=[],
+    controller = N(name='C', major_rev=str(major), modules=[root], _metadata_problems=[],
                    auto_diags_enabled='false', web_server_enabled='false')
     quick = ET.fromstring(f'<Q Name="C"><DeviceIdentity VendorID="1" ProductType="14" ProductCode="168" '
                           f'MajorRevision="{major}" MinorRevision="3"/><RSSecurity SecureID="0" '
                           'SecurityAuthorityURI="" SecondarySecurityAuthorityURI="" '
                           'SecurityAuthorityGUID="" SecondarySecurityAuthorityGUID=""/></Q>')
+    ET.SubElement(quick, 'SWVersion', String='RSLogix 5000 v' + ('32.05' if major == 32 else '34.01'))
     return quick, controller
 
 

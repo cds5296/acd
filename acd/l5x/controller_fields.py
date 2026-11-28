@@ -100,7 +100,9 @@ def apply_quick_settings(quick, controller, software_revision):
         return
     major = str(software_revision).partition('.')[0]
     # Offline controller configuration of these fields arrived in revision 33.
-    if major.isdecimal() and int(major) == controller.major_rev and int(major) < 33:
+    versions = quick.findall('SWVersion')
+    if (major.isdecimal() and str(controller.major_rev) == major and int(major) < 33 and len(versions) == 1
+            and versions[0].get('String') == 'RSLogix 5000 v' + software_revision):
         controller.auto_diags_enabled = None
         controller.web_server_enabled = None
     records = quick.findall('RSSecurity')
