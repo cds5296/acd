@@ -27,3 +27,20 @@ def test_duplicate_sizes_do_not_conflict_with_an_independent_orientation():
                 ('SheetOrientation', 'Landscape')]
     assert resolve_fields(settings) == resolve_fields(settings[::-1]) == (
         {'SheetOrientation': 'Landscape'}, ['SheetSize'])
+
+
+def test_label_collection_with_inherited_key_is_distinct_from_a_duplicate_routine():
+    import sqlite3
+    from contextlib import closing
+    from acd.l5x.graph_paper import routine_paper
+    with closing(sqlite3.connect(':memory:')) as db:
+        cur = db.cursor()
+        cur.execute('CREATE TABLE comps(object_id, parent_id, comp_name, record_type, record)')
+        header = bytes(8) + struct.pack('<5H', 54, 0x68, 2, 0x6d, 77)
+        rows = [(1, 0, 'RxRoutineCollection', 0, b''), (2, 1, 'Chart', 256, header),
+                (3, 2, 'RxLabelCollection', 0, header)]
+        cur.executemany('INSERT INTO comps VALUES (?,?,?,?,?)', rows)
+        fields = {(0x20068, 77): [('SheetOrientation', 'Landscape')]}
+        assert routine_paper(cur, 2, fields) == ({'SheetOrientation': 'Landscape'}, ['SheetSize'])
+        cur.execute('INSERT INTO comps VALUES (?,?,?,?,?)', (4, 1, 'Second', 256, header))
+        assert routine_paper(cur, 2, fields) == ({}, ['SheetSize', 'SheetOrientation'])

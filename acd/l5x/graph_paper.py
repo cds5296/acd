@@ -40,10 +40,11 @@ def routine_paper(cursor, oid, properties):
         raw = rows[0][0]
         revision, scope, owner, member_class, member = struct.unpack_from('<5H', raw, 8)
         if revision in (53, 54) and scope in (0x68, 0x338) and member_class == 0x6d:
-            count, = cursor.execute(
-                'SELECT count(*) FROM comps WHERE record_type!=512 AND substr(record,11,8)=?',
-                (raw[10:18],)).fetchone()
-            if count == 1:
+            owners = cursor.execute(
+                "SELECT r.object_id FROM comps r JOIN comps c ON c.object_id=r.parent_id "
+                "WHERE c.comp_name='RxRoutineCollection' AND c.record_type!=512 "
+                "AND r.record_type!=512 AND substr(r.record,11,8)=?", (raw[10:18],)).fetchall()
+            if owners == [(oid,)]:
                 return resolve_fields(properties.get(((owner << 16) | scope, member), ()))
     return {}, ['SheetSize', 'SheetOrientation']
 
