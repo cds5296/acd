@@ -96,3 +96,20 @@ def test_public_children_retain_source_markup_including_explicit_empty_pairs():
     with attribute_layout('complete-counted'):
         assert owned_profile({7:record(7,prefix + b'</public>')},meta).properties == children
     assert owned_profile({7:prefix_record(prefix + b'</pub')},meta).properties == children
+
+
+def test_scoped_downstream_children_prove_bus_presence_without_a_size():
+    from types import SimpleNamespace as Obj
+    from xml.etree.ElementTree import fromstring
+    from acd.l5x.module_profile import ModuleProfile, Port, associate_ports, physical_xml
+    def module(name, parent, parent_port, kind, direction):
+        p = Port(kind, None, direction, False, None)
+        return Obj(name=name, parent_module=parent, parent_mod_port_id=parent_port,
+                   _physical_profile=ModuleProfile({1:p}, None, '', False))
+    root = module('CPU','CPU',1,'5069',False)
+    associate_ports([root])
+    assert fromstring(physical_xml(root, [])).find('.//Bus') is None
+    child = module('Card','CPU',1,'5069',None)
+    associate_ports([root,child])
+    assert fromstring(physical_xml(root, [])).find('.//Bus').attrib == {}
+    assert root._bus_size_problem

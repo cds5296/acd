@@ -163,6 +163,7 @@ def associate_ports(modules):
     index = {}
     for module in modules:
         index[module.name] = None if module.name in index else module
+        module._connected_profile_ports = set()
     for module in modules:
         profile = getattr(module, '_physical_profile', None)
         if profile is None or not profile.ports:
@@ -182,6 +183,9 @@ def associate_ports(modules):
                 break
         else:
             module._profile_directions = dirs
+            if (index[module.name] is module and parent is not None and parent is not module
+                    and len(matching) == 1 and dirs[matching[0]]):
+                parent._connected_profile_ports.add(module.parent_mod_port_id)
 
 
 def physical_xml(module, definitions):
@@ -203,8 +207,9 @@ def physical_xml(module, definitions):
         elif pid in known and known[pid].port_type == kind:
             bus = module._bus_xml(known[pid], upstream)
         else:
-            bus = ''
-            if not upstream:
+            connected = not upstream and pid in getattr(module, '_connected_profile_ports', ())
+            bus = '<Bus/>' if connected else ''
+            if not upstream and (not connected or kind != 'Ethernet'):
                 module._bus_size_problem = 'Downstream bus metadata is unavailable'
         result.append(opening + ('>\n' + bus + '\n</Port>' if bus else '/>'))
     return '<Ports>\n' + '\n'.join(result) + '\n</Ports>' if result else '<Ports/>'
