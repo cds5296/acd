@@ -2232,6 +2232,11 @@ class TagBuilder(L5xElementBuilder):
             r.main_record.data_table_instance,
             comment_results,
         )
+        fields = [a for a in r.extended_records if a.attribute_id == 1]
+        tag._verified_controller_class_layout = (
+            r.cip_type == 0x6B and r.record_format_version == 63
+            and name == results[0][0] and len(fields) == 1 and len(fields[0].value) == 590
+        )
         tag._constant_issue = constant_issue
         return tag
 
@@ -2990,6 +2995,7 @@ class ControllerBuilder(L5xElementBuilder):
         if len(results) != 1:
             raise Exception("Does not contain exactly one root controller node")
 
+        root_id = results[0][1]
         r = RxGeneric.from_bytes(results[0][4])
         self._cur.execute(
             "SELECT tag_reference, record_string FROM comments WHERE parent=? "
@@ -3373,6 +3379,8 @@ class ControllerBuilder(L5xElementBuilder):
         except ValueError as exc:
             controller._metadata_problems.append(str(exc))
             log.warning("Controller {}: {}", controller_name, exc)
+        from acd.l5x.tag_classes import apply_controller_classes
+        apply_controller_classes(controller, self._cur, root_id)
         return controller
 
 
