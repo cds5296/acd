@@ -298,7 +298,7 @@ class ValueEncoder:
                 parts.append(self.decorated(item, member.name, getattr(declared, 'radix', None)))
         return f'<{tag}{name} DataType={quoteattr(kind)}>' + ''.join(parts) + f'</{tag}>'
 
-    def encode(self, kind, data, dimensions=None, radix=None):
+    def encode(self, kind, data, dimensions=None, radix=None, *, include_l5k=True):
         if not kind:
             raise UnresolvedValue('Missing declared data type')
         shape = parse_dimensions(dimensions)
@@ -309,7 +309,7 @@ class ValueEncoder:
         if len(data) != expected:
             raise UnresolvedValue('value buffer size does not match declared layout')
         node = self.decode(kind, data, dimensions=shape)
-        l5k = '<Data Format="L5K">' + _cdata(self.l5k(node)) + '</Data>'
+        l5k = '<Data Format="L5K">' + _cdata(self.l5k(node)) + '</Data>' if include_l5k else ''
         if node[0] == 'string':
             active = ''.join(_escape_byte(b) for b in node[3][:node[2]])
             return l5k + f'<Data Format="String" Length="{node[2]}">' + _cdata("'" + active + "'") + '</Data>'
@@ -344,6 +344,24 @@ def attach_values(controller, cursor, layouts, problems):
             except (ValueError, KeyError, EOFError, struct.error) as exc:
                 tag._value_problem = str(exc)
                 unresolved.append({'owner': owner, 'tag': tag.name, 'data_type': tag.data_type, 'reason': str(exc)})
+    attach_io_values(controller, cursor, encoder)
     controller._unresolved_values = unresolved
     if unresolved:
         log.warning('{} tag values remain unresolved; no values were invented', len(unresolved))
+
+
+def attach_io_values(controller, cursor, encoder):
+    """Read the value of each ownership-checked input or output tag while the DB is open."""
+    for module in getattr(controller, 'modules', ()):
+        for attrs, refs in getattr(module, '_source_connections', ()):
+            for role, oid in refs.items():
+                tag = module._io_tags.get(oid)
+                if tag is None:
+                    continue
+                try:
+                    raw = source_value(cursor, tag._data_table_instance)
+                    tag._io_value_xml = encoder.encode(tag.data_type, raw, tag.dimensions, tag.radix,
+                                                       include_l5k=role == 'OutputTag')
+                except (ValueError, KeyError, EOFError, struct.error) as exc:
+                    module._connection_issues.append(dict(code='module-connection-value',
+                        owner=module.name + '/' + attrs['Name'] + '/' + role, object_id=oid, reason=str(exc)))
