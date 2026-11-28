@@ -18,3 +18,24 @@ def topology(raw):
     if raw != b'\x02\x00':
         raise ValueError('Unverified controller Ethernet topology')
     return 'A1/A2: Linear/DLR'
+
+
+def apply_controller_slot(quick, controller):
+    """Attach the chassis slot only to the matching self-parented controller."""
+    slots = quick.findall('ControllerSlot')
+    if not slots:
+        return
+    identities = quick.findall('DeviceIdentity')
+    slot = slots[0].get('SlotNumber', '')
+    if (quick.get('Name') != controller.name or len(slots) != 1 or len(identities) != 1
+            or not slot.isascii() or not slot.isdecimal() or len(slot) > 3 or int(slot) >= 255):
+        controller._metadata_problems.append('Invalid or ambiguous QuickInfo controller slot')
+        return
+    identity = tuple(identities[0].get(k) for k in
+                     ('VendorID', 'ProductType', 'ProductCode', 'MajorRevision', 'MinorRevision'))
+    matches = [m for m in controller.modules if m.name == m.parent_module and
+               tuple(str(x) for x in (m.vendor, m.product_type, m.product_code, m.major, m.minor)) == identity]
+    if len(matches) != 1:
+        controller._metadata_problems.append('QuickInfo controller slot has no unique matching root module')
+        return
+    matches[0]._controller_slot = int(slot)

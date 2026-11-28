@@ -316,8 +316,7 @@ class ExportL5x:
     def _build_project(self):
         project = ProjectBuilder(
             Path(os.path.join(self._temp_dir, "QuickInfo.XML"))
-        ).build()
-        project.controller = self.controller
+        ).build(controller=self.controller)
         project.conversion_notes = list(self._st_notes)
         project._st_diagnostics = list(self._st_diagnostics)
         project._raw_files = self._raw_files
