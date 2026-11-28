@@ -39,7 +39,7 @@ def test_studio_wraps_only_after_a_complete_eleventh_attribute():
     short = '<Module' + attrs[:attrs.index(' A10')] + '/>'
     assert studio_document(short) == short + '\n'
     payload = '<![CDATA[<Module' + attrs + '/>]]>'
-    assert studio_document('<Text>' + payload + '</Text>') == '<Text>' + payload + '</Text>\n'
+    assert studio_document('<Text>' + payload + '</Text>') == '<Text>\n' + payload + '\n</Text>\n'
 
 
 @pytest.mark.parametrize('name', ['Comment', 'Data', 'DefaultData', 'DataValueMember', 'Text', 'Line'])
