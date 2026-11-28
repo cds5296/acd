@@ -82,6 +82,7 @@ def assess(project):
                         if isinstance(entry, dict) and entry.get('code') == 'module-reference'}
     owners = [('Program', p) for p in controller.programs] + [('AOI', a) for a in controller.aois]
     for scope, owner in owners:
+        issues.extend(getattr(owner, '_documentation_issues', ()))
         for routine in owner.routines:
             for issue in getattr(routine, '_documentation_issues', ()):
                 issues.append(dict(issue, owner=owner.name + '/' + routine.name))

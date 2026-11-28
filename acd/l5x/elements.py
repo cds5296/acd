@@ -989,11 +989,10 @@ class AOI(L5xElement):
     def to_xml(self) -> str:
         base = super().to_xml()
         idx = base.index(">")
-        inject = ""
-        if self._description:
-            inject += f'<Description>\n<![CDATA[{self._description}]]>\n</Description>'
-        if self._revision_note:
-            inject += f'<RevisionNote>\n<![CDATA[{self._revision_note}]]>\n</RevisionNote>'
+        from acd.l5x.annotations import cdata
+        notes = [('Description', self._description), ('RevisionNote', self._revision_note),
+                 ('AdditionalHelpText', getattr(self, '_additional_help', None))]
+        inject = ''.join(f'<{name}>\n{cdata(text)}\n</{name}>' for name, text in notes if text)
         return base[:idx + 1] + inject + base[idx + 1:]
 
 
@@ -1009,6 +1008,15 @@ class Program(L5xElement):
     tags: List[Tag]        # Tags section before Routines (matches L5X export order)
     routines: List[Routine]
     cls: Union[str, None] = None
+
+    def to_xml(self) -> str:
+        base = super().to_xml()
+        doc = getattr(self, '_description', None)
+        if not doc:
+            return base
+        from acd.l5x.annotations import cdata
+        i = base.index('>') + 1
+        return base[:i] + '<Description>' + cdata(doc) + '</Description>' + base[i:]
 
 
 @dataclass
@@ -2727,27 +2735,13 @@ class AoiBuilder(L5xElementBuilder):
                                                     owner=f'{name}/{routine_name}', reason=str(exc) or type(exc).__name__))
 
         # --- Description + RevisionNote ---
-        aoi_description: Union[str, None] = None
-        revision_note = ""
+        from acd.l5x.owner_docs import read_notes
+        notes = {}
         if _r_aoi is not None:
-            aoi_comment_parent = (_r_aoi.comment_id * 0x10000) + _r_aoi.cip_type
-            self._cur.execute(
-                "SELECT record_string FROM comments WHERE parent=? AND member_ref=0 LIMIT 1",
-                (aoi_comment_parent,),
-            )
-            desc_row = self._cur.fetchone()
-            if desc_row and desc_row[0]:
-                aoi_description = desc_row[0]
-            try:
-                self._cur.execute(
-                    "SELECT record_string FROM comments WHERE parent=? AND tag_reference='__REVISION_NOTE__' LIMIT 1",
-                    (aoi_comment_parent,),
-                )
-                rn_row = self._cur.fetchone()
-                if rn_row:
-                    revision_note = rn_row[0] or ""
-            except Exception:
-                pass
+            parent = (_r_aoi.comment_id << 16) | _r_aoi.cip_type
+            notes, issues = read_notes(self._cur, parent, name,
+                                       ('Description', 'RevisionNote', 'AdditionalHelpText'))
+            declaration_issues.extend(issues)
 
         aoi = AOI(
             name, name, revision,
@@ -2758,10 +2752,11 @@ class AoiBuilder(L5xElementBuilder):
             meta["edited_date"], meta["edited_by"],
             meta["software_revision"],
             parameters, local_tags, routines,
-            aoi_description,
-            revision_note,
+            notes.get('Description'),
+            notes.get('RevisionNote', ''),
             unreadable_routines,
         )
+        aoi._additional_help = notes.get('AdditionalHelpText')
         aoi._declaration_issues = declaration_issues
         return aoi
 
@@ -2852,12 +2847,6 @@ class ProgramBuilder(L5xElementBuilder):
         tags = unique_tags(tags)
 
 
-        self._cur.execute(
-            "SELECT tag_reference, record_string FROM comments WHERE parent="
-            + str((r.comment_id * 0x10000) + r.cip_type)
-        )
-        comment_results = self._cur.fetchall()
-
         # SynchronizeRedundancyDataAfterExecution: present only for redundant controllers.
         # The binary does not expose a per-program flag for this attribute — it is implicit
         # for all programs in a redundant controller project.
@@ -2867,6 +2856,10 @@ class ProgramBuilder(L5xElementBuilder):
                        disabled, sync_redundancy, "false", tags, routines)
         from acd.l5x.execution_class import source_class
         program.cls = source_class(getattr(r, 'record_format_version', None), ext01, 'program')
+        from acd.l5x.owner_docs import read_notes
+        notes, program._documentation_issues = read_notes(
+            self._cur, (r.comment_id << 16) | r.cip_type, name, {'Description'})
+        program._description = notes.get('Description')
         return program
 
 
