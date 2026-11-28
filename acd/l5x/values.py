@@ -156,7 +156,7 @@ class ValueEncoder:
             raise UnresolvedValue(f'recursive layout for {kind}')
         return self.layouts[upper].size
 
-    def decode(self, kind, data, offset=0, dimensions=(), stack=()):
+    def decode(self, kind, data, offset=0, dimensions=(), stack=(), *, visible_only=False):
         upper = kind.upper()
         if dimensions:
             count = math.prod(dimensions)
@@ -164,11 +164,14 @@ class ValueEncoder:
                 raise UnresolvedValue('unsupported array size')
             size = self.size(kind, stack)
             if upper == 'BOOL':
-                packed = _read(data, offset, ((count + 31) // 32) * 4)
+                width = (count + 7) // 8 if visible_only else ((count + 31) // 32) * 4
+                packed = _read(data, offset, width)
                 values = [('scalar', 'BOOL', (packed[i // 8] >> (i % 8)) & 1) for i in range(count)]
             else:
-                _read(data, offset, count * size)
-                values = [self.decode(kind, data, offset + i * size, stack=stack) for i in range(count)]
+                if not visible_only:
+                    _read(data, offset, count * size)
+                values = [self.decode(kind, data, offset + i * size, stack=stack,
+                                      visible_only=visible_only) for i in range(count)]
             return 'array', kind, dimensions, values
         if upper in UNSUPPORTED:
             raise UnresolvedValue(f'{kind} configuration format is not decoded')
@@ -185,14 +188,16 @@ class ValueEncoder:
         layout = self.layouts.get(upper)
         if not layout:
             raise UnresolvedValue(f'missing layout for {kind}')
-        _read(data, offset, layout.size)
+        if not visible_only:
+            _read(data, offset, layout.size)
         if layout.string_capacity is not None:
             if not 0 <= layout.string_capacity <= layout.size - 4:
                 raise UnresolvedValue('String capacity exceeds its containing layout')
             length = struct.unpack('<i', _read(data, offset, 4))[0]
             if not 0 <= length <= layout.string_capacity:
                 raise UnresolvedValue('STRING LEN is outside its stored capacity')
-            return 'string', layout.name, length, _read(data, offset + 4, layout.string_capacity)
+            width = length if visible_only else layout.string_capacity
+            return 'string', layout.name, length, _read(data, offset + 4, width)
         members = []
         for member in layout.members:
             width = member.bit // 8 + 1 if member.bit is not None else self.size(member.data_type, stack + (upper,)) * (math.prod(member.dimensions) if member.dimensions else 1)
@@ -200,12 +205,14 @@ class ValueEncoder:
                 width = ((math.prod(member.dimensions) + 31) // 32) * 4
             if member.offset < 0 or member.offset + width > layout.size:
                 raise UnresolvedValue('member exceeds containing layout')
+            if member.hidden and visible_only:
+                continue
             if member.bit is not None:
                 byte = _read(data, offset + member.offset + member.bit // 8, 1)[0]
                 node = 'scalar', 'BOOL', (byte >> (member.bit % 8)) & 1
             else:
                 node = self.decode(member.data_type, data, offset + member.offset,
-                                   member.dimensions, stack + (upper,))
+                                   member.dimensions, stack + (upper,), visible_only=visible_only)
             members.append((member, node))
         return 'structure', layout.name, members
 
@@ -300,25 +307,18 @@ class ValueEncoder:
                 parts.append(self.decorated(item, member.name, getattr(declared, 'radix', None)))
         return f'<{tag}{name} DataType={quoteattr(kind)}>' + ''.join(parts) + f'</{tag}>'
 
-    def active_strings(self, kind, shape, prefix):
-        """Export active bytes only, leaving the unobserved backing storage unresolved."""
+    def decorated_prefix(self, kind, shape, prefix):
+        """Decode every visible field, without reading inaccessible backing bytes."""
         layout = self.layouts[kind.upper()]
         count = math.prod(shape)
-        if not 1 <= count <= 1000000 or not 0 <= layout.string_capacity <= layout.size - 4:
-            raise UnresolvedValue('Unsupported string storage dimensions')
-        if len(prefix) != count * layout.size - 4:
-            raise UnresolvedValue('Incomplete string prefix disagrees with declared storage')
-        nodes = []
-        for index in range(count):
-            start = index * layout.size
-            length, = struct.unpack('<i', _read(prefix, start, 4))
-            if not 0 <= length <= layout.string_capacity:
-                raise UnresolvedValue('STRING LEN is outside its stored capacity')
-            nodes.append(('string', layout.name, length, _read(prefix, start + 4, length)))
-        if shape:
-            node = ('array', kind, shape, nodes)
-            return '<Data Format="Decorated">' + self.decorated(node) + '</Data>'
-        return self.active_string_xml(nodes[0])
+        if not 1 <= count <= 1000000 or len(prefix) != layout.size * count - 4:
+            raise UnresolvedValue('Incomplete value prefix disagrees with declared storage')
+        if layout.string_capacity is None and not any(not m.hidden for m in layout.members):
+            raise UnresolvedValue('Layout has no verified visible members')
+        node = self.decode(kind, prefix, dimensions=shape, visible_only=True)
+        if node[0] == 'string':
+            return self.active_string_xml(node)
+        return '<Data Format="Decorated">' + self.decorated(node) + '</Data>'
 
     @staticmethod
     def active_string_xml(node):
@@ -342,7 +342,7 @@ class ValueEncoder:
         return l5k + '<Data Format="Decorated">' + self.decorated(node, radix=radix) + '</Data>'
 
 
-def bounded_string_prefix(cursor, oid, expected):
+def bounded_value_prefix(cursor, oid, expected):
     from acd.record.rx import RxGeneric
     rows = cursor.execute('SELECT record FROM comps WHERE object_id=?', (oid,)).fetchall()
     if len(rows) != 1:
@@ -389,13 +389,14 @@ def attach_values(controller, cursor, layouts, problems):
             except (ValueError, KeyError, EOFError, struct.error) as exc:
                 tag._value_problem = str(exc)
                 layout = layouts.get((tag.data_type or '').upper())
-                if layout and layout.string_capacity is not None and str(exc) == 'Missing or ambiguous value attribute':
+                if layout and str(exc) == 'Missing or ambiguous value attribute':
                     try:
                         shape = parse_dimensions(tag.dimensions)
-                        prefix = bounded_string_prefix(cursor, dti, layout.size * math.prod(shape))
+                        prefix = bounded_value_prefix(cursor, dti, layout.size * math.prod(shape))
                         if prefix is not None:
-                            tag._value_xml = encoder.active_strings(tag.data_type, shape, prefix)
-                            tag._value_problem = 'Active STRING bytes exported; L5K backing storage is incomplete'
+                            tag._value_xml = encoder.decorated_prefix(tag.data_type, shape, prefix)
+                            content = 'Active STRING bytes' if layout.string_capacity is not None else 'All visible members'
+                            tag._value_problem = content + ' exported; L5K backing storage is incomplete'
                     except (ValueError, EOFError, struct.error) as problem:
                         tag._value_problem = str(problem)
                 unresolved.append({'owner': owner, 'tag': tag.name, 'data_type': tag.data_type, 'reason': tag._value_problem})
