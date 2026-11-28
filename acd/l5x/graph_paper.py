@@ -20,13 +20,12 @@ def paper_record(record):
             continue
         length, seq, record_type, tail_size, owner = struct.unpack_from('<IHHHI', raw)
         member_class, member, reserved, identity, flags = struct.unpack_from('<HHIII', raw, 14)
-        if member_class != 0x6d:
+        if (member_class, record_type, identity, flags) != (0x6d, kind, field_id, 0x2400):
             return None
         tail = raw[30 + len(field):]
         value = None
         if (record.len_record == len(raw) + 6 and length == len(raw) - 4
-                and seq == reserved == 0 and record_type == kind and identity == field_id
-                and flags == 0x2400 and tail_size == len(tail) == 18
+                and seq == reserved == 0 and tail_size == len(tail) == 18
                 and tail[:14] == b'\xc4' + bytes(13)):
             value = choices.get(int.from_bytes(tail[14:], 'little'))
         return (owner, member), name, value

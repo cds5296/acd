@@ -44,3 +44,18 @@ def test_label_collection_with_inherited_key_is_distinct_from_a_duplicate_routin
         assert routine_paper(cur, 2, fields) == ({'SheetOrientation': 'Landscape'}, ['SheetSize'])
         cur.execute('INSERT INTO comps VALUES (?,?,?,?,?)', (4, 1, 'Second', 256, header))
         assert routine_paper(cur, 2, fields) == ({}, ['SheetSize', 'SheetOrientation'])
+
+
+def test_ordinary_annotation_with_a_drawing_property_name_keeps_its_text():
+    from acd.record.comments import CommentsRecord
+
+    text = b'operator text\0'
+    field = 'SHEETSIZE\0'.encode('utf-16-le')
+    body = struct.pack('<HHIII', 0x6d, 77, 0, 0x1234, 1) + field + text
+    inner = struct.pack('<HHHI', 0, 10, len(text), 0x20068) + body
+    raw = struct.pack('<I', len(inner)) + inner
+    record = SimpleNamespace(identifier=0xfafa, len_record=len(raw)+6,
+                             record=SimpleNamespace(record_buffer=raw))
+    assert paper_record(record) is None
+    assert CommentsRecord.parse(record) == (
+        0, len(text), 0x1234, 'operator text', 10, 0x20068, 'SHEETSIZE', 0, 77)
