@@ -2220,7 +2220,7 @@ class TagBuilder(L5xElementBuilder):
             dim_parts.append(str(r.main_record.dimension_2))
         if r.main_record.dimension_3 != 0:
             dim_parts.append(str(r.main_record.dimension_3))
-        dimensions = ",".join(dim_parts) if dim_parts else None
+        dimensions = " ".join(dim_parts) if dim_parts else None
         tag = Tag(
             name,
             name,
@@ -2241,6 +2241,19 @@ class TagBuilder(L5xElementBuilder):
             r.cip_type == 0x6B and r.record_format_version == 63
             and name == results[0][0] and len(fields) == 1 and len(fields[0].value) == 590
         )
+        if len(fields) == 1 and len(fields[0].value) == 590 and r.record_format_version == 63:
+            metadata = fields[0].value
+            if r.cip_type == 0x68:
+                if (metadata[526] in (6, 10, 22) and r.count_record == 3 and tag.tag_type == 'Base'):
+                    tag._program_usage = {6: 'Input', 10: 'Output', 22: 'Public'}[metadata[526]]
+                    tag._program_source_name = results[0][0]
+                    tag._program_ioi = '@104 %d %d %d 0 0@' % struct.unpack_from('<HHH', raw_rec, 12)
+                    tag._program_constant = {0: 'false', 1: 'true'}.get(metadata[543])
+                    if name == results[0][0] and results[0][4] in (256, 257):
+                        tag.usage = tag._program_usage
+            elif (r.cip_type == 0x6b and name == results[0][0] and results[0][4] in (256, 257)
+                  and r.count_record == 4 and [a.attribute_id for a in r.extended_records[:3]] == [1, 0x82, 0x66]):
+                tag._producer_constant = {0: 'false', 1: 'true'}.get(metadata[543])
         tag._constant_issue = constant_issue
         return tag
 
