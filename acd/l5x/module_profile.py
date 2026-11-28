@@ -45,7 +45,8 @@ def profile_root(raw, parsed):
         value = values[0]
         if value.endswith(bytes(1)):
             value = value[:-1]
-        return ET.fromstring(b'<Profile>' + value + b'</Profile>'), False
+        document = b'<Profile>' + value + b'</Profile>'
+        return ET.fromstring(document), False, document
     if (values or parsed.record_format_version != 36 or parsed.count_record != 4
             or len(raw) != parsed.len_record + 74
             or [(a.attribute_id, a.len_value) for a in fields] != [(1,286),(100,16),(101,2)]):
@@ -80,7 +81,36 @@ def profile_root(raw, parsed):
     parser.close()
     if list(parser.read_events()) != [('end', stack[1]), ('end', stack[0])]:
         raise ValueError('Unfinished module profile markup')
-    return stack[0], True
+    document = b'<Profile>' + data[:end] + closing + b'</Profile>'
+    return stack[0], True, document
+
+
+def public_markup(document):
+    """Return the original child markup of the validated top-level public section."""
+    from xml.parsers import expat
+    parser = expat.ParserCreate()
+    path = []
+    begin = end = None
+
+    def opening(name, attrs):
+        nonlocal begin
+        path.append(name)
+        if path == ['Profile', 'public']:
+            # Section attributes are rejected before calling this function.
+            begin = document.index(b'>', parser.CurrentByteIndex) + 1
+
+    def closing(name):
+        nonlocal end
+        if path == ['Profile', 'public']:
+            end = parser.CurrentByteIndex
+        path.pop()
+
+    parser.StartElementHandler = opening
+    parser.EndElementHandler = closing
+    parser.Parse(document, True)
+    if begin is None:
+        return ''
+    return document[begin:end].decode('utf-8').replace('\r\n', '\n')
 
 
 def owned_profile(records, metadata):
@@ -92,7 +122,7 @@ def owned_profile(records, metadata):
     if parsed.cip_type != 0x6a or parsed.comment_id != instance:
         raise ValueError('Unexpected module profile identity')
     try:
-        root, partial = profile_root(raw, parsed)
+        root, partial, document = profile_root(raw, parsed)
     except ET.ParseError as error:
         raise ValueError('Malformed module profile XML') from error
     sections, public = root.findall('in'), root.findall('public')
@@ -124,7 +154,7 @@ def owned_profile(records, metadata):
     method = (methods[0].text or '') if methods else None
     if len(methods) > 1 or (method is not None and not (method.isascii() and method.isdecimal())):
         raise ValueError('Invalid module communication method')
-    properties = '' if not public else ''.join(ET.tostring(c, encoding='unicode') for c in public[0])
+    properties = public_markup(document) if public else ''
     return ModuleProfile(ports, method, properties, partial)
 
 

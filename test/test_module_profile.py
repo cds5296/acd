@@ -86,3 +86,13 @@ def test_implicit_upstream_requires_a_unique_matching_parent_transport():
     assert child._profile_directions == {1:True}
     assert not hasattr(ambiguous,'_profile_directions')
     assert 'unique parent transport' in ambiguous._profile_problem
+
+
+def test_public_children_retain_source_markup_including_explicit_empty_pairs():
+    children = '<CatNum></CatNum><Version Name="1.4"/><V><![CDATA[</public>]]></V>'
+    meta = bytearray(946)
+    struct.pack_into('<I', meta, 36, 7)
+    prefix = ('<in/><public>' + children).encode()
+    with attribute_layout('complete-counted'):
+        assert owned_profile({7:record(7,prefix + b'</public>')},meta).properties == children
+    assert owned_profile({7:prefix_record(prefix + b'</pub')},meta).properties == children
