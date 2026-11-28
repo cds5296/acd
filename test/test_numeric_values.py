@@ -97,3 +97,12 @@ def test_materialization_resolves_unique_source_and_reports_omissions():
         assert item._source_value_xml == ''
         assert any(f'ProgramA / {item.name} (instance {item._data_table_instance})' in msg
                    for msg in messages)
+
+
+def test_real_l5k_array_keeps_source_bits_and_uses_scientific_literals():
+    raw = struct.pack('<3f', 12.5, -0.0, -0.125)
+    tag = ET.fromstring('<Tag>' + numeric_xml('REAL', '3', raw) + '</Tag>')
+    payload = tag.findtext("Data[@Format='L5K']")
+    assert payload == '[1.25000000e+001,-0.00000000e+000,-1.25000000e-001]'
+    assert struct.pack('<3f', *(float(x) for x in payload[1:-1].split(','))) == raw
+    assert [x.get('Value') for x in tag.findall('.//Element')] == ['12.5', '-0', '-0.125']

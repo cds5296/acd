@@ -30,6 +30,12 @@ def number_text(value, kind):
     return str(value)
 
 
+def real_l5k(value):
+    # Nine significant digits suffice for a finite IEEE binary32 round trip.
+    mantissa, exponent = f'{value:.8e}'.split('e')
+    return f'{mantissa}e{int(exponent):+04d}'
+
+
 def numeric_xml(kind, dimension_text, raw):
     shape = dimensions(dimension_text)
     if kind == 'BOOL' and shape:
@@ -38,12 +44,13 @@ def numeric_xml(kind, dimension_text, raw):
     width = struct.calcsize('<' + FORMATS[kind])
     if raw is None or len(raw) != count * width:
         raise ValueError('Missing or incorrectly sized primitive value buffer')
-    values = [number_text(item[0], kind) for item in
-              struct.iter_unpack('<' + FORMATS[kind], raw)]
+    numbers = [value for value, in struct.iter_unpack('<' + FORMATS[kind], raw)]
+    values = [number_text(value, kind) for value in numbers]
     if kind == 'BOOL' and any(v not in ('0', '1') for v in values):
         raise ValueError('Invalid BOOL value')
     # L5K stores array elements in one flat sequence; Dimensions carries shape.
-    l5k = '[' + ','.join(values) + ']' if shape else values[0]
+    literals = [real_l5k(value) for value in numbers] if kind == 'REAL' else values
+    l5k = '[' + ','.join(literals) + ']' if shape else literals[0]
     radix = 'Float' if kind in ('REAL', 'LREAL') else 'Decimal'
     if not shape:
         decorated = f'<DataValue DataType="{kind}" Radix="{radix}" Value="{values[0]}"/>'
