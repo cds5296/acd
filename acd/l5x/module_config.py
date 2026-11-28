@@ -17,10 +17,10 @@ def value_fields(raw):
 
 
 def config_size(raw, extent=None):
-    if len(raw)<8:
+    limit = len(raw) if extent is None else extent
+    if len(raw)<4 or limit<8:
         raise ValueError('Truncated configuration size header')
     count = int.from_bytes(raw[:4],'little')
-    limit = len(raw) if extent is None else extent
     if count<4 or count+4>limit:
         raise ValueError('Module configuration exceeds its backing storage')
     return count-4

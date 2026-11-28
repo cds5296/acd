@@ -37,6 +37,7 @@ def test_only_live_targets_in_same_controller_are_accepted():
 def test_partial_config_header_retains_size_without_inventing_missing_words():
     prefix = struct.pack('<ii', 8, 7)
     assert config_size(prefix, 12) == 4
+    assert config_size(struct.pack('<I', 4), 8) == 0
     with pytest.raises(ValueError):
         config_size(prefix, 11)
     with pytest.raises(ValueError):
