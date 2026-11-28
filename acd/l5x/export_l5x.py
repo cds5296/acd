@@ -238,6 +238,9 @@ class ExportL5x:
             ).build()
             from acd.l5x.numeric_values import materialize
             from acd.l5x.annotations import materialize as materialize_annotations
+            from acd.l5x.tag_visibility import compare_program_index
+            self._controller._visibility_issues = compare_program_index(
+                self._controller, Path(self._temp_dir) / 'TagInfo.XML')
             materialize(self._controller, self._cur)
             materialize_annotations(self._controller, self._cur)
             from acd.l5x.values import attach_values, load_layouts

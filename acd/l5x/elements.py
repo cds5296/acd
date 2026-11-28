@@ -567,7 +567,8 @@ class Tag(L5xElement):
             not self.name
             or not (self.name[0].isalpha() or self.name[0] == "_")
             or ":" in self.name
-            or self.name.startswith("__l0")
+            or getattr(self, "_indexed_editor_storage", False)
+            or (self.name.startswith("__l0") and not getattr(self, "_indexed_program_name", False))
             or self.name.startswith("__CLONE")
             or self.name.startswith("__SL")
         )
@@ -2233,6 +2234,9 @@ class TagBuilder(L5xElementBuilder):
             comment_results,
         )
         fields = [a for a in r.extended_records if a.attribute_id == 1]
+        tag._modern_program_descriptor = (
+            r.cip_type == 0x68 and r.record_format_version == 63 and name == results[0][0]
+            and len(fields) == 1 and len(fields[0].value) == 590)
         tag._verified_controller_class_layout = (
             r.cip_type == 0x6B and r.record_format_version == 63
             and name == results[0][0] and len(fields) == 1 and len(fields[0].value) == 590
@@ -2854,6 +2858,7 @@ class ProgramBuilder(L5xElementBuilder):
         tags: List[Tag] = []
         for result in results:
             tag = TagBuilder(self._cur, result[1]).build()
+            tag._program_record_type = result[3]
             tag._data_types_map = self._data_types_map
             tags.append(tag)
         from acd.l5x.declarations import unique_tags
