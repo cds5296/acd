@@ -647,6 +647,9 @@ class LocalTag(L5xElement):
 
     def to_xml(self) -> str:
         base = super().to_xml()
+        if getattr(self, '_default_xml', ''):
+            body, end = base.rsplit('</', 1)
+            base = body + self._default_xml + '</' + end
         if not self._description:
             return base
         desc_xml = f'<Description>\n<![CDATA[{self._description}]]>\n</Description>'
@@ -683,6 +686,9 @@ class Parameter(L5xElement):
 
     def to_xml(self) -> str:
         base = super().to_xml()
+        if getattr(self, '_default_xml', ''):
+            body, end = base.rsplit('</', 1)
+            base = body + self._default_xml + '</' + end
         if not self._description:
             return base
         desc_xml = f'<Description>\n<![CDATA[{self._description}]]>\n</Description>'
