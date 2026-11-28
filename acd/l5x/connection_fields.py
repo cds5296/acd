@@ -4,6 +4,7 @@ from collections import Counter
 from xml.sax.saxutils import quoteattr
 
 from acd.record.rx import RxGeneric
+from acd.l5x.connection_identity import resolve_terminal, terminal_reference
 
 
 CONNECTION_TYPES = {5: 'Input', 6: 'Output', 28: 'SafetyInput', 29: 'SafetyOutput', 48: 'StandardDataDriven'}
@@ -22,7 +23,7 @@ def descriptor(raw):
     meta = fields.get(1, b'')
     if len(meta) != 793:
         raise ValueError('Unsupported connection metadata size')
-    return meta, fields
+    return meta, fields, terminal_reference(raw, record, record.extended_records)
 
 
 def connection_fields(name, meta):
@@ -76,7 +77,7 @@ def ordered_connections(entries, owner, issues):
     return result
 
 
-def module_connections(cursor, oid, name):
+def module_connections(cursor, oid, name, symbols):
     connections, issues, tag_links = [], [], []
     rows = cursor.execute(
         "SELECT c.object_id,c.comp_name,c.record,c.seq_number FROM comps p JOIN comps c ON c.parent_id=p.object_id "
@@ -87,7 +88,14 @@ def module_connections(cursor, oid, name):
         try:
             if counts[child] != 1:
                 raise ValueError('Duplicate connection descriptor identity')
-            metadata, fields = descriptor(raw)
+            metadata, fields, missing = descriptor(raw)
+            if missing in (0x190, 0x191) and missing not in fields:
+                try:
+                    endpoint = resolve_terminal(symbols, missing, metadata, oid)
+                    fields[missing] = struct.pack('<I', endpoint)
+                except ValueError as exc:
+                    issues.append(dict(code='module-connection-tag', owner=name + '/' + label,
+                                       object_id=child, attribute=missing, reason=str(exc)))
             attrs = connection_fields(label, metadata)
             if attrs is None:
                 kind = int.from_bytes(metadata[:2], 'little')
