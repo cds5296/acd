@@ -753,7 +753,9 @@ class Module(L5xElement):
         # <Communications> section — only emitted when a CommMethod is known.
         comm_xml = ""
         modern = getattr(self, '_source_connections', ())
-        if self._comm_method is not None or modern:
+        from acd.l5x.rack_annotations import rack_xml
+        rack = rack_xml(getattr(self, '_rack_tags', {}))
+        if self._comm_method is not None or modern or rack:
             conn_parts: List[str] = []
             for (conn_name, rpi_str, conn_type) in self._connections:
                 # The current modern builder supplies a sentinel, not a source RPI.
@@ -784,7 +786,7 @@ class Module(L5xElement):
                     f'</Connection>'
                 )
             from acd.l5x.connection_fields import connections_xml as render_connections
-            joined = render_connections(self) if modern else ''.join(conn_parts)
+            joined = (render_connections(self) if modern else ''.join(conn_parts)) + rack
             method = f' CommMethod="{self._comm_method}"' if self._comm_method is not None else ''
             connections_xml = f'<Connections>{joined}</Connections>' if joined else '<Connections/>'
             comm_xml = (

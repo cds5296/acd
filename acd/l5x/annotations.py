@@ -96,6 +96,9 @@ def materialize(controller, cur):
     from acd.l5x.connection_fields import route_io_tags
     io_tags = route_io_tags(controller)
     io_ids = {t._source_oid for t in io_tags}
+    from acd.l5x.rack_annotations import route_rack_tags
+    rack_tags = route_rack_tags(controller, cur)
+    internal_ids = io_ids | {t._source_oid for t in rack_tags}
     mapping = member_map(cur)
     problems = []
     controller._annotation_problems = problems
@@ -110,11 +113,11 @@ def materialize(controller, cur):
         by_parent[row[2]].append(row)
 
     for owner in [controller, *controller.programs]:
-        tags = [*owner.tags, *io_tags] if owner is controller else owner.tags
+        tags = [*owner.tags, *io_tags, *rack_tags] if owner is controller else owner.tags
         for tag in tags:
             tag._comments = []
             tag._hex_member_map = mapping
-            if tag._l5x_exclude and tag._source_oid not in io_ids:
+            if tag._l5x_exclude and tag._source_oid not in internal_ids:
                 continue
             source = cur.execute('SELECT record, parent_id FROM comps WHERE object_id=? AND record_type!=512',
                                  (tag._source_oid,)).fetchone()
