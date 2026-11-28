@@ -345,6 +345,8 @@ def attach_values(controller, cursor, layouts, problems):
                 tag._value_problem = str(exc)
                 unresolved.append({'owner': owner, 'tag': tag.name, 'data_type': tag.data_type, 'reason': str(exc)})
     attach_io_values(controller, cursor, encoder)
+    from acd.l5x.module_config import attach_configs
+    attach_configs(controller, cursor, encoder)
     controller._unresolved_values = unresolved
     if unresolved:
         log.warning('{} tag values remain unresolved; no values were invented', len(unresolved))

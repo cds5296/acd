@@ -753,9 +753,10 @@ class Module(L5xElement):
         # <Communications> section — only emitted when a CommMethod is known.
         comm_xml = ""
         modern = getattr(self, '_source_connections', ())
+        config = getattr(self, '_config_xml', '') + getattr(self, '_script_xml', '')
         from acd.l5x.rack_annotations import rack_xml
         rack = rack_xml(getattr(self, '_rack_tags', {}))
-        if self._comm_method is not None or modern or rack:
+        if self._comm_method is not None or modern or config or rack:
             conn_parts: List[str] = []
             for (conn_name, rpi_str, conn_type) in self._connections:
                 # The current modern builder supplies a sentinel, not a source RPI.
@@ -791,7 +792,7 @@ class Module(L5xElement):
             connections_xml = f'<Connections>{joined}</Connections>' if joined else '<Connections/>'
             comm_xml = (
                 f'<Communications{method}>'
-                f'{connections_xml}'
+                f'{config}{connections_xml}'
                 f'</Communications>'
             )
 
@@ -1810,6 +1811,12 @@ class ModuleBuilder(L5xElementBuilder):
             from acd.l5x.connection_fields import module_connections
             module._source_connections, module._connection_issues, module._linked_descriptors = module_connections(
                 self._cur, self._object_id, name, self._connection_symbols)
+            module._config_reference = [bytes(a.value) for a in r.extended_records if a.attribute_id == 0x13e]
+            from acd.l5x.module_config import config_script
+            try:
+                module._script_xml = config_script(e1, self._profile_records)
+            except (ValueError, EOFError, struct.error) as error:
+                module._connection_issues.append(dict(code='module-config-script', owner=name, reason=str(error)))
         module._record_oid = self._object_id
         module._physical_profile = profile
         module._profile_problem = profile_problem
