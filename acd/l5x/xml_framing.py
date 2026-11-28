@@ -37,6 +37,38 @@ _WRAPPED = frozenset(('Controller', 'Module', 'MessageParameters', 'AddOnInstruc
 _ATTRIBUTE = re.compile(r""" [\w.:-]+=(?:"[^"]*"|'[^']*')""")
 
 
+# Each schema has one observed relative order for its optional attributes.
+_SCHEMA_ATTRIBUTES = {
+    'Tag': ('Tags',
+        'Name Class TagType DataType Dimensions Radix Usage AliasFor Constant ExternalAccess'.split()),
+    'Parameter': ('Parameters',
+        'Name TagType DataType Dimensions Usage Radix AliasFor Required Visible ExternalAccess Constant'.split()),
+    'Program': ('Programs',
+        'Name TestEdits MainRoutineName FaultRoutineName Disabled Class SynchronizeRedundancyDataAfterExecution UseAsFolder'.split()),
+    'Connection': ('Connections',
+        'Name RPI Type InputCxnPoint OutputCxnPoint OutputSize InputSize EventID ProgrammaticallySendEventTrigger TimeoutMultiplier NetworkDelayMultiplier ReactionTimeLimit MaxObservedNetworkDelay Unicast Priority InputConnectionType InputProductionTrigger ConnectionPath InputTagSuffix OutputTagSuffix'.split()),
+    'AddOnInstructionDefinition': ('AddOnInstructionDefinitions',
+        'Name Class Revision RevisionExtension Vendor ExecutePrescan ExecutePostscan ExecuteEnableInFalse CreatedDate CreatedBy EditedDate EditedBy SoftwareRevision'.split()),
+}
+
+
+def order_opening(name, parent, token):
+    schema = _SCHEMA_ATTRIBUTES.get(name)
+    if schema is None or parent != schema[0]:
+        return token
+    end = len(name) + 1
+    parts = {}
+    for match in _ATTRIBUTE.finditer(token, end):
+        key = match.group()[1:].split('=', 1)[0]
+        if match.start() != end or key not in schema[1] or key in parts:
+            return token
+        parts[key] = match.group()
+        end = match.end()
+    if token[end:] not in ('>', '/>'):
+        return token
+    return '<' + name + ''.join(parts[key] for key in schema[1] if key in parts) + token[end:]
+
+
 def wrap_opening(name, token):
     # The native serializer starts a new line after the eleventh attribute,
     # including when only the closing delimiter remains on the next line.
@@ -61,7 +93,8 @@ def studio_document(xml):
         match = _NAME.match(text)
         name = match[1] if match else ''
         close = text.startswith('</')
-        if not close:
+        if not close and name and "ExtendedProperties" not in owners:
+            text = order_opening(name, owners[-1] if owners else None, text)
             text = wrap_opening(name, text)
         empty = (close and not gap and not previous.endswith('/>') and previous.startswith('<' + name)
                  and owners[-1:] == [name] and _NAME.match(previous)[1] == name)
