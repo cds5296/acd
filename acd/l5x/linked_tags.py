@@ -8,6 +8,8 @@ def apply_descriptor(tag, routes, producer_ref):
     if len(routes) != 1:
         raise ValueError('Missing or ambiguous linked-tag connection descriptor')
     module_oid, module_name, data = routes[0]
+    if len(data) != 793:
+        raise ValueError('Unsupported linked connection metadata size')
     kind = struct.unpack_from('<H', data)[0]
     if kind in (9, 30):
         if producer_ref != module_oid:
@@ -23,16 +25,26 @@ def apply_descriptor(tag, routes, producer_ref):
         if state is None:
             raise ValueError('Unverified consumed-tag unicast setting')
         interval = TagBuilder._format_rpi(struct.unpack_from('<I', data, 2)[0])
-        tag.consume_info = ConsumeInfo(tag.name, module_name, remote, None, interval, state)
+        instance = struct.unpack_from('<H', data, 6)[0]
+        tag.consume_info = ConsumeInfo(tag.name, module_name, remote, str(instance), interval, state)
         tag.tag_type = 'Consumed'
-        return 'RemoteInstance and additional consumer settings are not fully decoded'
+        return 'Consumer descriptor coverage is limited to producer, symbol, instance, RPI and unicast'
     if kind not in (10, 31) or producer_ref != 0xffffffff:
         raise ValueError('Invalid produced-tag descriptor identity')
     rp = [None] * 3
     if kind == 10:
         rp = [TagBuilder._format_rpi(x) for x in struct.unpack_from('<III', data, 774)]
-    tag.produce_info = ProduceInfo(tag.name, None, None, None, *rp)
+    # These fields also occur in the legacy producer descriptor. Read the
+    # validated modern extent and reject unknown flag encodings.
+    send_event = struct.unpack_from('<I', data, 308)[0]
+    count = struct.unpack_from('<H', data, 321)[0]
+    unicast = data[324]
+    if send_event not in (0, 1) or unicast not in (0, 1):
+        raise ValueError('Unverified producer event or unicast flag')
+    flags = ('false', 'true')
+    tag.produce_info = ProduceInfo(tag.name, str(count) if count else None,
+                                   flags[send_event], flags[unicast], *rp)
     tag.tag_type = 'Produced'
-    if hasattr(tag, '_declared_constant'):
-        tag.constant = tag._declared_constant
-    return 'Producer limits, event and unicast flags are not fully decoded'
+    if not count:
+        return 'Producer descriptor has no verified positive consumer limit'
+    return 'Producer settings outside the verified template fields are unresolved'
