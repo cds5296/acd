@@ -16,6 +16,23 @@ _CONTAINERS = frozenset("""
 """.split())
 
 
+_CDATA_FIELDS = frozenset(('Description', 'Data', 'DefaultData', 'DataValueMember', 'Comment',
+                          'Text', 'Line', 'RevisionNote', 'AdditionalHelpText'))
+
+
+def cdata_only(xml, end, owner):
+    # A literal ]]> is serialized as adjacent CDATA sections. Do not insert
+    # whitespace between them or into an element that also contains text.
+    while xml.startswith('<![CDATA[', end):
+        stop = xml.find(']]>', end + 9)
+        if stop < 0:
+            return False
+        end = stop + 3
+    while end < len(xml) and xml[end] in ' \t\r\n':
+        end += 1
+    return xml.startswith('</' + owner + '>', end)
+
+
 _WRAPPED = frozenset(('Controller', 'Module', 'MessageParameters', 'AddOnInstructionDefinition', 'Connection', 'Step'))
 _ATTRIBUTE = re.compile(r""" [\w.:-]+=(?:"[^"]*"|'[^']*')""")
 
@@ -37,6 +54,7 @@ def studio_document(xml):
     owners = []
     end = 0
     previous = ''
+    framed = None
     for token in _MARKUP.finditer(xml):
         text = token.group()
         gap = xml[end:token.start()]
@@ -51,10 +69,17 @@ def studio_document(xml):
             parts[-1] = previous[:-1] + '/>'
             owners.pop()
         else:
-            description_boundary = owners[-1:] == ['Description'] and (
-                (previous == '<Description>' and text.startswith('<![CDATA['))
-                or (close and name == 'Description' and previous.startswith('<![CDATA[')))
-            if not gap and not empty and (description_boundary or (owners and owners[-1] in _CONTAINERS)):
+            boundary = False
+            if (owners and owners[-1] in _CDATA_FIELDS and 'ExtendedProperties' not in owners
+                    and text.startswith('<![CDATA[') and not gap.strip()
+                    and previous.startswith('<' + owners[-1]) and _NAME.match(previous)[1] == owners[-1]
+                    and cdata_only(xml, token.end(), owners[-1])):
+                framed = len(owners)
+                boundary = True
+            elif framed == len(owners) and close and name == owners[-1]:
+                boundary = True
+                framed = None
+            if not gap and not empty and (boundary or (owners and owners[-1] in _CONTAINERS)):
                 gap = '\n'
             if gap:
                 parts.append(gap)

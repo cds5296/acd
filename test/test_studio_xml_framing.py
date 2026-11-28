@@ -40,3 +40,16 @@ def test_studio_wraps_only_after_a_complete_eleventh_attribute():
     assert studio_document(short) == short + '\n'
     payload = '<![CDATA[<Module' + attrs + '/>]]>'
     assert studio_document('<Text>' + payload + '</Text>') == '<Text>' + payload + '</Text>\n'
+
+
+@pytest.mark.parametrize('name', ['Comment', 'Data', 'DefaultData', 'DataValueMember', 'Text', 'Line'])
+def test_only_cdata_payloads_get_studio_framing(name):
+    from acd.l5x.xml_framing import studio_document
+    opening = '<' + name + ' A="1">'
+    closing = '</' + name + '>'
+    literal = '<![CDATA[  a]]]]><![CDATA[>b  ]]>'
+    assert studio_document(opening + literal + closing) == opening + '\n' + literal + '\n' + closing + '\n'
+    for mixed in ('x' + literal, literal + 'x', literal + '<Unknown/>'):
+        assert studio_document(opening + mixed + closing) == opening + mixed + closing + '\n'
+    vendor = '<ExtendedProperties><public>' + opening + literal + closing + '</public></ExtendedProperties>'
+    assert studio_document(vendor) == vendor + '\n'
