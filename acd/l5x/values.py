@@ -300,6 +300,31 @@ class ValueEncoder:
                 parts.append(self.decorated(item, member.name, getattr(declared, 'radix', None)))
         return f'<{tag}{name} DataType={quoteattr(kind)}>' + ''.join(parts) + f'</{tag}>'
 
+    def active_strings(self, kind, shape, prefix):
+        """Export active bytes only, leaving the unobserved backing storage unresolved."""
+        layout = self.layouts[kind.upper()]
+        count = math.prod(shape)
+        if not 1 <= count <= 1000000 or not 0 <= layout.string_capacity <= layout.size - 4:
+            raise UnresolvedValue('Unsupported string storage dimensions')
+        if len(prefix) != count * layout.size - 4:
+            raise UnresolvedValue('Incomplete string prefix disagrees with declared storage')
+        nodes = []
+        for index in range(count):
+            start = index * layout.size
+            length, = struct.unpack('<i', _read(prefix, start, 4))
+            if not 0 <= length <= layout.string_capacity:
+                raise UnresolvedValue('STRING LEN is outside its stored capacity')
+            nodes.append(('string', layout.name, length, _read(prefix, start + 4, length)))
+        if shape:
+            node = ('array', kind, shape, nodes)
+            return '<Data Format="Decorated">' + self.decorated(node) + '</Data>'
+        return self.active_string_xml(nodes[0])
+
+    @staticmethod
+    def active_string_xml(node):
+        active = ''.join(_escape_byte(b) for b in node[3][:node[2]])
+        return f'<Data Format="String" Length="{node[2]}">' + _cdata("'" + active + "'") + '</Data>'
+
     def encode(self, kind, data, dimensions=None, radix=None):
         if not kind:
             raise UnresolvedValue('Missing declared data type')
@@ -313,9 +338,27 @@ class ValueEncoder:
         node = self.decode(kind, data, dimensions=shape)
         l5k = '<Data Format="L5K">' + _cdata(self.l5k(node)) + '</Data>'
         if node[0] == 'string':
-            active = ''.join(_escape_byte(b) for b in node[3][:node[2]])
-            return l5k + f'<Data Format="String" Length="{node[2]}">' + _cdata("'" + active + "'") + '</Data>'
+            return l5k + self.active_string_xml(node)
         return l5k + '<Data Format="Decorated">' + self.decorated(node, radix=radix) + '</Data>'
+
+
+def bounded_string_prefix(cursor, oid, expected):
+    from acd.record.rx import RxGeneric
+    rows = cursor.execute('SELECT record FROM comps WHERE object_id=?', (oid,)).fetchall()
+    if len(rows) != 1:
+        return None
+    raw = bytes(rows[0][0])
+    record = RxGeneric.from_bytes(raw)
+    attrs = record.extended_records
+    if (getattr(record, 'record_format_version', None) != 36 or record.cip_type not in (0x68, 0x6a)
+            or record.count_record != 4 or len(raw) != record.len_record + 74
+            or [(a.attribute_id, a.len_value) for a in attrs] != [(1, 286), (100, 16), (101, 2)]):
+        return None
+    start = 82 + sum(8 + a.len_value for a in attrs)
+    if raw[start:start + 8] != struct.pack('<II', 0x66, expected):
+        return None
+    value = raw[start + 8:]
+    return value if len(value) == expected - 4 else None
 
 
 def attach_values(controller, cursor, layouts, problems):
@@ -345,7 +388,17 @@ def attach_values(controller, cursor, layouts, problems):
                 tag._value_xml = encoder.encode(tag.data_type, data, tag.dimensions, tag.radix)
             except (ValueError, KeyError, EOFError, struct.error) as exc:
                 tag._value_problem = str(exc)
-                unresolved.append({'owner': owner, 'tag': tag.name, 'data_type': tag.data_type, 'reason': str(exc)})
+                layout = layouts.get((tag.data_type or '').upper())
+                if layout and layout.string_capacity is not None and str(exc) == 'Missing or ambiguous value attribute':
+                    try:
+                        shape = parse_dimensions(tag.dimensions)
+                        prefix = bounded_string_prefix(cursor, dti, layout.size * math.prod(shape))
+                        if prefix is not None:
+                            tag._value_xml = encoder.active_strings(tag.data_type, shape, prefix)
+                            tag._value_problem = 'Active STRING bytes exported; L5K backing storage is incomplete'
+                    except (ValueError, EOFError, struct.error) as problem:
+                        tag._value_problem = str(problem)
+                unresolved.append({'owner': owner, 'tag': tag.name, 'data_type': tag.data_type, 'reason': tag._value_problem})
     controller._unresolved_values = unresolved
     if unresolved:
         log.warning('{} tag values remain unresolved; no values were invented', len(unresolved))
