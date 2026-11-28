@@ -921,8 +921,11 @@ class Routine(L5xElement):
     _st_lines: List[Tuple[int, str]] = field(default_factory=list)
 
     def to_xml(self) -> str:
+        from acd.l5x.annotations import cdata
+        description = getattr(self, '_description', None)
+        docs = '<Description>' + cdata(description) + '</Description>' if description else ''
         if self.type in ("FBD", "SFC") and getattr(self, "_graph_xml", None):
-            return (f'<Routine Name="{_escape_xml_attr(self.name)}" Type="{self.type}">\n'
+            return (f'<Routine Name="{_escape_xml_attr(self.name)}" Type="{self.type}">{docs}\n'
                     f'{self._graph_xml}\n</Routine>')
         if self.type == "ST":
             lines = []
@@ -933,7 +936,7 @@ class Routine(L5xElement):
                 text = text.replace("]]>", "]]]]><![CDATA[>")
                 text = text.replace("\r", "]]>&#xD;<![CDATA[")
                 lines.append(f'<Line Number="{number}"><![CDATA[{text}]]></Line>')
-            return (f'<Routine Name="{_escape_xml_attr(self.name)}" Type="ST">'
+            return (f'<Routine Name="{_escape_xml_attr(self.name)}" Type="ST">{docs}'
                     f'<STContent>{"".join(lines)}</STContent></Routine>')
         rll_content = ""
         if self.type == "RLL" and self.rungs:
@@ -955,7 +958,7 @@ class Routine(L5xElement):
                 )
             if rung_xmls:
                 rll_content = f'<RLLContent>{"".join(rung_xmls)}</RLLContent>'
-        return f'<Routine Name="{_escape_xml_attr(self.name)}" Type="{self.type}">{rll_content}</Routine>'
+        return f'<Routine Name="{_escape_xml_attr(self.name)}" Type="{self.type}">{docs}{rll_content}</Routine>'
 
 
 @dataclass
@@ -2525,7 +2528,13 @@ class RoutineBuilder(L5xElementBuilder):
         if routine_type == "TypeLess" and rungs:
             routine_type = "RLL"
 
-        return Routine(name, name, routine_type, rungs, rung_ids, rung_comments, _object_id=self._object_id)
+        routine = Routine(name, name, routine_type, rungs, rung_ids, rung_comments, _object_id=self._object_id)
+        from acd.l5x.owner_docs import read_notes
+        notes, routine._documentation_issues = read_notes(
+            self._cur, (r.comment_id << 16) | r.cip_type, name, {'Description'},
+            member_ref=(routine_key << 16) | 0x6D)
+        routine._description = notes.get('Description')
+        return routine
 
 
 def _parse_fffeff(data: bytes, offset: int):
