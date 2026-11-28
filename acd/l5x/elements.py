@@ -3400,8 +3400,9 @@ class ControllerBuilder(L5xElementBuilder):
 @dataclass
 class ProjectBuilder:
     quick_info_filename: PathLike
+    controller: Optional[Controller] = None
 
-    def build(self, controller=None) -> RSLogix5000Content:
+    def build(self) -> RSLogix5000Content:
         element = ET.parse(self.quick_info_filename)
         rslogix_content_element = element.find(".")
         if rslogix_content_element is not None:
@@ -3453,12 +3454,12 @@ class ProjectBuilder:
         export_options = (
             "NoRawData L5KData DecoratedData ForceProtectedEncoding AllProjDocTrans"
         )
-        if controller is not None:
+        if self.controller is not None:
             from acd.l5x.controller_fields import apply_controller_slot
-            apply_controller_slot(rslogix_content_element, controller)
+            apply_controller_slot(rslogix_content_element, self.controller)
         return RSLogix5000Content(
             target_name,
-            controller,
+            self.controller,
             schema_revision,
             software_revision,
             target_name,
