@@ -27,13 +27,13 @@ def studio_document(xml):
         match = _NAME.match(text)
         name = match[1] if match else ''
         close = text.startswith('</')
-        if (close and not gap and previous.startswith('<' + name)
-                and name in ('ScheduledProgram', 'Tags', 'Routine') and owners[-1:] == [name]
-                and _NAME.match(previous)[1] == name):
+        empty = (close and not gap and not previous.endswith('/>') and previous.startswith('<' + name)
+                 and owners[-1:] == [name] and _NAME.match(previous)[1] == name)
+        if empty and name in ('ScheduledProgram', 'Tags', 'Routine'):
             parts[-1] = previous[:-1] + '/>'
             owners.pop()
         else:
-            if not gap and owners and owners[-1] in _CONTAINERS:
+            if not gap and not empty and owners and owners[-1] in _CONTAINERS:
                 gap = '\n'
             if gap:
                 parts.append(gap)

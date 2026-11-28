@@ -18,3 +18,8 @@ def test_structural_framing_preserves_literal_markup_and_mixed_text():
     from acd.l5x.xml_framing import studio_document
     xml = '<Controller><Tags></Tags><Rich>before<X/>after<![CDATA[<Tags></Tags>]]></Rich></Controller>'
     assert studio_document(xml) == '<Controller>\n<Tags/>\n<Rich>before<X/>after<![CDATA[<Tags></Tags>]]></Rich>\n</Controller>\n'
+
+def test_empty_element_only_section_has_no_text_node():
+    from acd.l5x.xml_framing import studio_document
+    xml = '<Controller><LocalTags></LocalTags></Controller>'
+    assert '<LocalTags></LocalTags>' in studio_document(xml)
