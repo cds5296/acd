@@ -98,7 +98,7 @@ def routine_names(cur, routine):
     if raw[start:start + 8] == struct.pack("<II", 0x12d, 328):
         supplied = raw[start + 8:]
         if len(supplied) in (324, 328):
-            return naming_fields(supplied)
+            return naming_fields(supplied[:324])
     return {}
 
 
