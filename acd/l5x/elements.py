@@ -607,17 +607,9 @@ class Tag(L5xElement):
         if not desc_xml and not data_xml:
             return base
 
-        # Insert Description (if any) then Data (if any) immediately after the opening tag.
-        opening_end = base.index(">") + 1
-        if desc_xml:
-            base = base[:opening_end] + desc_xml + base[opening_end:]
-
-        insert_at = opening_end + len(desc_xml)
-        for child_name in ("ProduceInfo", "ConsumeInfo"):
-            child_end = base.find(f"</{child_name}>", insert_at)
-            if child_end >= 0:
-                insert_at = child_end + len(child_name) + 3
-        return base[:insert_at] + data_xml + base[insert_at:]
+        # Studio emits linking information before annotations and value data.
+        end = base.rindex("</")
+        return base[:end] + desc_xml + data_xml + base[end:]
 
 
 @dataclass

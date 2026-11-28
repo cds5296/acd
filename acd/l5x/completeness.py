@@ -15,14 +15,22 @@ def source_issues(cursor, controller):
     """Inspect only source objects already selected as exported ordinary tags."""
     from acd.record.rx import RxGeneric, LegacyRxGeneric
     issues = []
+    routes = {}
+    for module in getattr(controller, 'modules', []):
+        for tag_oid, module_oid, name, meta in getattr(module, '_linked_descriptors', []):
+            routes.setdefault(tag_oid, []).append((module_oid, name, meta))
     for owner in [controller] + list(controller.programs):
         for tag in owner.tags:
             oid = getattr(tag, '_source_oid', None)
             if oid is None or tag.tag_type == 'Alias' or getattr(tag, '_l5x_exclude', False):
                 continue
-            row = cursor.execute('SELECT record FROM comps WHERE object_id=?', (oid,)).fetchone()
-            if row is None:
+            rows = cursor.execute('SELECT record FROM comps WHERE object_id=? AND record_type!=512', (oid,)).fetchall()
+            if len(rows) != 1:
+                if rows:
+                    issues.append(dict(code='ambiguous-tag-metadata', object_id=oid,
+                                       owner=owner.name + '/' + tag.name, reason='Several live object records'))
                 continue
+            row = rows[0]
             try:
                 parsed = RxGeneric.from_bytes(row[0])
             except Exception as exc:
@@ -32,10 +40,23 @@ def source_issues(cursor, controller):
             if isinstance(parsed, LegacyRxGeneric) or parsed.cip_type != 0x6B:
                 continue
             attrs = {a.attribute_id: bytes(a.value) for a in parsed.extended_records}
-            if len(attrs.get(0x6B, b'')) == 4 and len(attrs.get(0x66, b'')) == 4:
+            if any(sum(a.attribute_id == key for a in parsed.extended_records) > 1 for key in (0x6b, 0x66)):
+                issues.append(dict(code='linked-tag-configuration', object_id=oid, owner=owner.name + '/' + tag.name,
+                                   reason='Duplicate link reference attributes'))
+                continue
+            from acd.l5x.connection_identity import terminal_reference
+            has_link = len(attrs.get(0x6b, b'')) == 4
+            if not has_link and getattr(parsed, 'record_format_version', None) == 63 and terminal_reference(row[0], parsed, parsed.extended_records) == 0x6b:
+                has_link = True
+            if has_link and len(attrs.get(0x66, b'')) == 4:
+                from acd.l5x.linked_tags import apply_descriptor
+                try:
+                    reason = apply_descriptor(tag, routes.get(oid, []), int.from_bytes(attrs[0x66], 'little'))
+                except (ValueError, struct.error) as exc:
+                    reason = str(exc)
                 issues.append(dict(code='linked-tag-configuration', object_id=oid,
                                    owner=owner.name + '/' + tag.name,
-                                   reason='Modern produced/consumed descriptor is not decoded'))
+                                   reason=reason))
     return issues
 
 
