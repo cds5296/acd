@@ -2652,7 +2652,7 @@ class AoiBuilder(L5xElementBuilder):
             meta = {"created_by": "", "created_date": "", "edited_by": "", "edited_date": "",
                     "software_revision": "", "revision_extension": None}
 
-        from acd.l5x.aoi_contract import execution_word
+        from acd.l5x.aoi_contract import absent_scan_modes, execution_word
         parameters: List[Parameter] = []
         local_tags: List[LocalTag] = []
         routines: List[Routine] = []
@@ -2743,11 +2743,12 @@ class AoiBuilder(L5xElementBuilder):
             except Exception:
                 pass
 
+        postscan, enable_false = absent_scan_modes(self._cur, self._object_id, _r_aoi)
         aoi = AOI(
             name, name, revision,
             meta["revision_extension"],
             vendor,
-            execution_word(exts, 0x194), None, None,
+            execution_word(exts, 0x194), postscan, enable_false,
             meta["created_date"], meta["created_by"],
             meta["edited_date"], meta["edited_by"],
             meta["software_revision"],
