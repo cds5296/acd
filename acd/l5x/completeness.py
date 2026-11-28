@@ -73,11 +73,12 @@ def assess(project):
     for aoi in controller.aois:
         issues.extend(getattr(aoi, '_unreadable_routines', []))
         issues.extend(getattr(aoi, '_declaration_issues', []))
-        pending = ['class']
+        pending = [] if getattr(aoi, 'cls', None) is not None else ['class']
         for attr in ('execute_postscan', 'execute_enable_in_false'):
             if getattr(aoi, attr, None) is None:
                 pending.append(attr)
-        add('aoi-configuration', aoi.name, 'Unverified AOI settings: ' + ', '.join(pending))
+        if pending:
+            add('aoi-configuration', aoi.name, 'Unverified AOI settings: ' + ', '.join(pending))
     for entry in getattr(project, '_st_diagnostics', []):
         if 'reference_id' in entry:
             issues.append(dict(entry, code='st-reference'))
