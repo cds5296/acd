@@ -1,0 +1,20 @@
+from pathlib import Path
+import codecs
+import pytest
+from xml.etree import ElementTree as ET
+from acd.api import ConvertAcdToL5x
+
+
+@pytest.mark.parametrize("pretty", [True, False])
+def test_xml_byte_order_mark_matches_studio(tmp_path, pretty):
+    stem = Path(__file__).resolve().parents[1] / "resources" / "ACDTestsWithAOI"
+    target = tmp_path / "preview.L5X"
+    ConvertAcdToL5x(stem.with_suffix(".ACD"), target, pretty_print=pretty).extract()
+    for path in (target, stem.with_suffix(".L5X")):
+        assert path.read_bytes().startswith(codecs.BOM_UTF8 + b"<?xml")
+        assert ET.parse(path).getroot().tag == "RSLogix5000Content"
+
+def test_structural_framing_preserves_literal_markup_and_mixed_text():
+    from acd.l5x.xml_framing import studio_document
+    xml = '<Controller><Tags></Tags><Rich>before<X/>after<![CDATA[<Tags></Tags>]]></Rich></Controller>'
+    assert studio_document(xml) == '<Controller>\n<Tags/>\n<Rich>before<X/>after<![CDATA[<Tags></Tags>]]></Rich>\n</Controller>\n'
