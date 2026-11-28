@@ -58,3 +58,10 @@ def test_role_header_does_not_consume_an_unavailable_reference_or_four_trailer_b
     assert terminal_reference(raw + b'TAIL', rx, rx.extended_records) is None
     raw[-4:] = struct.pack('<I', 8)
     assert terminal_reference(raw, rx, rx.extended_records) is None
+
+
+def test_terminal_reference_needs_both_enclosing_bounds():
+    from types import SimpleNamespace
+    raw = bytes(82) + struct.pack('<II', 0x13e, 4)
+    for record in (SimpleNamespace(), SimpleNamespace(count_record=1), SimpleNamespace(len_record=16)):
+        assert terminal_reference(raw, record, []) is None

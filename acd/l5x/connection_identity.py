@@ -7,7 +7,8 @@ from acd.record.rx import RxGeneric
 
 def terminal_reference(raw, record, fields):
     """A complete final header can identify a role even when its value is unavailable."""
-    if record.count_record != len(fields) + 1 or len(raw) != record.len_record + 74:
+    if (getattr(record, 'count_record', None) != len(fields) + 1
+            or getattr(record, 'len_record', None) != len(raw) - 74):
         return None
     start = 82 + sum(8 + attr.len_value for attr in fields)
     if len(raw) != start + 8:
