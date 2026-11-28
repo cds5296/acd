@@ -147,8 +147,40 @@ _LIST_SECTION_NAMES = {
 }
 
 
+def ordered_aoi_definitions(items):
+    """Visit declared instruction types before the AOI that instantiates them."""
+    if not all(item.name.isascii() for item in items):
+        return items
+    by_name = {item.name.upper(): item for item in items}
+    if len(by_name) != len(items):
+        raise ValueError('Duplicate AOI name in definition order')
+    dependencies = {}
+    for name, item in by_name.items():
+        declarations = [*item.parameters, *item.local_tags]
+        types = {(getattr(decl, 'data_type', None) or '').upper() for decl in declarations}
+        dependencies[name] = sorted(types.intersection(by_name))
+    result, active, emitted = [], set(), set()
+    for name in sorted(by_name):
+        stack = [(name, False)]
+        while stack:
+            current, closing = stack.pop()
+            if current in emitted:
+                continue
+            if closing:
+                active.remove(current)
+                emitted.add(current)
+                result.append(by_name[current])
+            else:
+                if current in active:
+                    raise ValueError('Cyclic AOI declaration at ' + by_name[current].name)
+                active.add(current)
+                stack.append((current, True))
+                stack.extend((dep, False) for dep in reversed(dependencies[current]))
+    return result
+
+
 def _declarations_for_export(section, items):
-    if section in ("tags", "routines") and all(
+    if section in ("tags", "routines", "data_types", "tasks") and all(
         isinstance(getattr(item, "name", None), str) and item.name.isascii()
         for item in items
     ):
@@ -3360,6 +3392,10 @@ class ControllerBuilder(L5xElementBuilder):
         from acd.l5x.controller_fields import description_xml, topology
         controller._description_xml = description_xml(comment_results)
         controller._metadata_problems = []
+        try:
+            controller.aois = ordered_aoi_definitions(controller.aois)
+        except ValueError as exc:
+            controller._metadata_problems.append(str(exc))
         try:
             if len(modes) > 1:
                 raise ValueError("Conflicting controller Ethernet topology attributes")
