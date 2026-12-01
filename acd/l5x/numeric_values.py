@@ -96,14 +96,43 @@ def numeric_xml(kind, dimension_text, raw):
     return f'<Data Format="L5K"><![CDATA[{l5k}]]></Data><Data Format="Decorated">{decorated}</Data>'
 
 
-def source_value(cur, oid):
+def bounded_dint_array(raw, record, tag):
+    """Read the final value only when the complete array fits the stored Rx span."""
+    if (tag.tag_type != 'Base' or tag.data_type != 'DINT' or not tag.dimensions
+            or getattr(record, 'record_format_version', None) != 36 or record.cip_type != 0x6a
+            or record.count_record != 4 or len(raw) != 74 + record.len_record):
+        return None
+    shape = dimensions(tag.dimensions)
+    attrs = record.extended_records
+    if (len(shape) != 1 or shape[0] > 0xffffffff
+            or [(a.attribute_id, a.len_value) for a in attrs] != [(1, 286), (0x64, 16), (0x65, 2)]
+            or attrs[1].value != struct.pack('<4I', shape[0], 0, 0, 1)
+            or attrs[2].value != struct.pack('<H', 0x20c4)
+            or struct.unpack_from('<I', raw, 70)[0] != getattr(tag, '_source_oid', None)):
+        return None
+    pos = 82 + sum(8 + a.len_value for a in attrs)
+    required = shape[0] * 4
+    if len(raw) < pos + 8 or struct.unpack_from('<II', raw, pos) != (0x66, required):
+        return None
+    value = raw[pos + 8:]
+    if len(value) < required:
+        raise ValueError(f'DINT array requires {required} bytes; {len(value)} within the Rx value boundary')
+    return value if len(value) == required else None
+
+
+def source_value(cur, oid, *, tag=None):
     if not oid:
         raise ValueError('Missing data-table instance')
     rows = cur.execute('SELECT record FROM comps WHERE object_id=?', (oid,)).fetchall()
     if len(rows) != 1:
         raise ValueError('Missing or ambiguous data-table instance')
-    parsed = RxGeneric.from_bytes(bytes(rows[0][0]))
+    raw = bytes(rows[0][0])
+    parsed = RxGeneric.from_bytes(raw)
     values = [bytes(a.value) for a in parsed.extended_records if a.attribute_id == 0x66]
+    if not values and tag is not None:
+        bounded = bounded_dint_array(raw, parsed, tag)
+        if bounded is not None:
+            return bounded
     if len(values) != 1:
         raise ValueError('Missing or ambiguous value attribute')
     return values[0]
@@ -118,7 +147,7 @@ def materialize(controller, cur):
                 continue
             try:
                 tag._source_value_xml = numeric_xml(kind, tag.dimensions,
-                    source_value(cur, tag._data_table_instance))
+                    source_value(cur, tag._data_table_instance, tag=tag))
                 if tag.dimensions:
                     # Tag extents are space-separated; the Decorated Array uses commas.
                     tag.dimensions = ' '.join(map(str, dimensions(tag.dimensions)))
