@@ -17,7 +17,16 @@ def module_descriptor(slot=0, mask=0, network=0):
     return data
 
 
-def module_acd(directory, descriptors, *, final_padding=True):
+def _component(oid, parent, name, record):
+    body = bytearray(148) + record
+    struct.pack_into('<I', body, 0, len(body))
+    struct.pack_into('<HHIII', body, 8, 0, 256, 0, oid, parent)
+    encoded = (name + '\0').encode('utf-16-le')
+    body[24:24 + len(encoded)] = encoded
+    return struct.pack('<HI', 0xfafa, 6 + len(body)) + body
+
+
+def module_acd(directory, descriptors, *, final_padding=True, profile=None):
     source = Path(__file__).resolve().parents[1] / 'resources' / 'ACDTestsWithAOI.ACD'
     export = ExportL5x(source, str(directory / 'source-db'))
     try:
@@ -27,6 +36,11 @@ def module_acd(directory, descriptors, *, final_padding=True):
             "AND m.comp_name='Local'"
         ).fetchone()
         parent = RxGeneric.from_bytes(root).comment_id
+        if profile is not None:
+            data_collection, = export._cur.execute(
+                "SELECT d.object_id FROM comps d JOIN comps c ON d.parent_id = c.parent_id "
+                "WHERE c.object_id = ? AND d.comp_name = 'RxDataCollection' AND d.record_type != 512",
+                (collection,)).fetchone()
         files = dict(export._raw_files)
         order, footer = export._file_order, export._footer_unknown
     finally:
@@ -43,15 +57,18 @@ def module_acd(directory, descriptors, *, final_padding=True):
         rx.extend(struct.pack('<II8x', 2, 8))
     struct.pack_into('<II', rx, 74, len(rx) - 74, len(descriptors) + int(final_padding))
 
-    body = bytearray(148) + rx
-    struct.pack_into('<I', body, 0, len(body))
-    struct.pack_into('<HHIII', body, 8, 0, 256, 0, 0xc0debeef, collection)
-    name = 'TestModule\0'.encode('utf-16-le')
-    body[24:24+len(name)] = name
     compressed = files['Comps.Dat'].startswith(b'\x1f\x8b')
     dat = gzip.decompress(files['Comps.Dat']) if compressed else files['Comps.Dat']
     dat = bytearray(dat[:struct.unpack_from('<I', dat, 8)[0] + 1])
-    dat.extend(struct.pack('<HI', 0xfafa, 6 + len(body)) + body)
+    dat.extend(_component(0xc0debeef, collection, 'TestModule', rx))
+    if profile is not None:
+        instance, xml = profile
+        data = bytearray(82)
+        struct.pack_into('<HHH', data, 8, 36, 0x6a, instance)
+        data.extend(struct.pack('<II', 0x66, len(xml)) + xml)
+        data.extend(struct.pack('<II8x', 2, 8))
+        struct.pack_into('<II', data, 74, len(data) - 74, 2)
+        dat.extend(_component(0xc0debef0, data_collection, 'TestProfile', data))
     struct.pack_into('<I', dat, 8, len(dat) - 1)
     files['Comps.Dat'] = gzip.compress(dat) if compressed else bytes(dat)
     path = directory / 'module.ACD'

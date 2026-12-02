@@ -785,7 +785,7 @@ class Module(L5xElement):
         name_attr = "" if self.name == "?" else f'Name="{self.name}" '
         attrs = (
             f'{name_attr}'
-            f'CatalogNumber="{self.catalog_number}" '
+            f'CatalogNumber="{_escape_xml_attr(self.catalog_number)}" '
             f'Vendor="{self.vendor}" '
             f'ProductType="{self.product_type}" '
             f'ProductCode="{self.product_code}" '
