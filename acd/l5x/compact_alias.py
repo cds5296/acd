@@ -72,7 +72,7 @@ def operand(cursor, rx, raw, declaration_id, collection):
             "SELECT pc.parent_id FROM comps tags JOIN comps p ON p.object_id=tags.parent_id "
             "JOIN comps pc ON pc.object_id=p.parent_id WHERE tags.object_id=? AND tags.comp_name='RxTagCollection' "
             "AND pc.comp_name='RxProgramCollection' AND tags.record_type!=512 AND p.record_type!=512 "
-            "AND pc.record_type!=512 AND NOT EXISTS (SELECT 1 FROM ambiguous_operand_ids "
+            "AND pc.record_type!=512 AND NOT EXISTS (SELECT 1 FROM ambiguous_ancestry_ids "
             "WHERE object_id IN (tags.object_id,p.object_id,pc.object_id,pc.parent_id))", (collection,)).fetchall()
         if owners != [(controller,)]:
             raise ValueError('Alias target is outside its controller')
