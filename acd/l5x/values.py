@@ -336,6 +336,11 @@ def attach_values(controller, cursor, layouts, problems):
                 continue
             try:
                 tag._value_problem = None
+                if (tag.data_type or '').upper() == 'MESSAGE':
+                    from acd.l5x.message_fields import attach_preview
+                    attach_preview(cursor, tag, controller.modules, encoder)
+                    unresolved.append(dict(owner=owner, tag=tag.name, data_type='MESSAGE', reason=tag._value_problem))
+                    continue
                 dti = tag._data_table_instance
                 if dti not in cache:
                     cache[dti] = source_value(cursor, dti)
