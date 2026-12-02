@@ -3,7 +3,7 @@ import struct
 
 import pytest
 
-from acd.l5x.connection_identity import resolve_terminal, symbol_index, terminal_reference
+from acd.l5x.connection_identity import connection_indexes, resolve_terminal, terminal_reference
 from acd.record.rx import RxGeneric
 
 
@@ -33,10 +33,11 @@ def test_connection_address_requires_the_reciprocal_scoped_storage(bad):
     if bad == 'other scope':
         rows[0] = (4, 2, 'RxDataCollection', 256, b'')
     db.executemany('INSERT INTO comps VALUES (?,?,?,?,?)', rows)
-    candidates = symbol_index(db.cursor(), 1)
+    candidates, configs = connection_indexes(db.cursor(), 1)
     core = bytearray(793)
     struct.pack_into('<H', core, 0, 5)
     struct.pack_into('<I', core, 8, address)
+    assert configs.get(address) == (7 if bad in (None, 'owner') else None)
     if bad:
         with pytest.raises(ValueError, match='reciprocal'):
             resolve_terminal(candidates, 0x190, core, 13 if bad == 'owner' else 12)
@@ -65,3 +66,15 @@ def test_terminal_reference_needs_both_enclosing_bounds():
     raw = bytes(82) + struct.pack('<II', 0x13e, 4)
     for record in (SimpleNamespace(), SimpleNamespace(count_record=1), SimpleNamespace(len_record=16)):
         assert terminal_reference(raw, record, []) is None
+
+
+def test_index_accepts_direct_unclaimed_configuration_storage_only():
+    db = sqlite3.connect(':memory:')
+    db.execute('CREATE TABLE comps(object_id,parent_id,comp_name,record_type,record)')
+    raw = record(36, 0x6a, 777, 0xffffffff, [])
+    db.executemany('INSERT INTO comps VALUES(?,?,?,?,?)', [
+        (3, 1, 'RxDataCollection', 256, b''), (7, 3, 'Config', 256, raw)])
+    assert connection_indexes(db.cursor(), 1)[1] == {777: 7}
+    db.execute("INSERT INTO comps VALUES(8,3,'Duplicate',256,?)", (raw,))
+    assert connection_indexes(db.cursor(), 1)[1] == {}
+    db.close()

@@ -17,7 +17,7 @@ def terminal_reference(raw, record, fields):
     return key if width == 4 else None
 
 
-def symbol_index(cursor, scope):
+def connection_indexes(cursor, scope):
     # The record IDs are unsigned little-endian fields. Decode them before
     # joining rather than relying on SQLite integer/BLOB coercions.
     collections = cursor.execute(
@@ -37,6 +37,20 @@ def symbol_index(cursor, scope):
             address = struct.unpack_from('<I', raw, 54)[0]
             declarations[address].append((oid, raw))
     matches = {}
+    config = {}
+    by_address = defaultdict(list)
+    for data_oid, candidates in storage.items():
+        for data in candidates:
+            if data[8:12] == struct.pack('<HH', 36, 0x6a):
+                address = struct.unpack_from('<I', data, 54)[0]
+                by_address[address].append(data_oid)
+    for address, candidates in by_address.items():
+        if address in (0, 0xffffffff) or len(candidates) != 1:
+            continue
+        data_oid = candidates[0]
+        backing = storage[data_oid]
+        if len(backing) == 1 and not declarations.get(address) and backing[0][70:74] == bytes([255]) * 4:
+            config[address] = data_oid
     for address, candidates in declarations.items():
         if address in (0, 0xffffffff) or len(candidates) != 1:
             continue
@@ -52,6 +66,8 @@ def symbol_index(cursor, scope):
         if (data[8:12] != struct.pack('<HH', 36, 0x6a) or data[54:58] != raw[54:58]
                 or data[70:74] != identity or raw[70:74] != identity):
             continue
+        if by_address[address] == [data_oid]:
+            config[address] = oid
         try:
             tag = RxGeneric.from_bytes(raw)
             owners = [bytes(a.value) for a in tag.extended_records if a.attribute_id == 0x66]
@@ -59,7 +75,7 @@ def symbol_index(cursor, scope):
             continue
         if len(owners) == 1 and len(owners[0]) == 4:
             matches[address] = (oid, int.from_bytes(owners[0], 'little'))
-    return matches
+    return matches, config
 
 
 def resolve_terminal(symbols, key, meta, module_oid):

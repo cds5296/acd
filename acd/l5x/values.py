@@ -348,11 +348,15 @@ class ValueEncoder:
 
 
 def bounded_value_prefix(cursor, oid, expected):
-    from acd.record.rx import RxGeneric
     rows = cursor.execute('SELECT record FROM comps WHERE object_id=?', (oid,)).fetchall()
     if len(rows) != 1:
         return None
     raw = bytes(rows[0][0])
+    return bounded_record_prefix(raw, expected)
+
+
+def bounded_record_prefix(raw, expected):
+    from acd.record.rx import RxGeneric
     record = RxGeneric.from_bytes(raw)
     attrs = record.extended_records
     if (getattr(record, 'record_format_version', None) != 36 or record.cip_type not in (0x68, 0x6a)
@@ -423,6 +427,8 @@ def attach_values(controller, cursor, layouts, problems, *, comps_path=None):
         from acd.l5x.aoi_defaults import attach_defaults
         attach_defaults(controller, cursor, encoder, comps_path)
     attach_io_values(controller, cursor, encoder)
+    from acd.l5x.module_config import attach_configs
+    attach_configs(controller, cursor, encoder)
     controller._unresolved_values = unresolved
     if unresolved:
         log.warning('{} tag values remain unresolved; no values were invented', len(unresolved))

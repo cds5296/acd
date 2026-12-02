@@ -807,9 +807,10 @@ class Module(L5xElement):
         # <Communications> section — only emitted when a CommMethod is known.
         comm_xml = ""
         modern = getattr(self, '_source_connections', ())
+        config = getattr(self, '_config_xml', '') + getattr(self, '_script_xml', '')
         from acd.l5x.rack_annotations import rack_xml
         rack = rack_xml(getattr(self, '_rack_tags', {}))
-        if self._comm_method is not None or modern or rack:
+        if self._comm_method is not None or modern or config or rack:
             conn_parts: List[str] = []
             for (conn_name, rpi_str, conn_type) in self._connections:
                 # The current modern builder supplies a sentinel, not a source RPI.
@@ -845,7 +846,7 @@ class Module(L5xElement):
             connections_xml = f'<Connections>{joined}</Connections>' if joined else '<Connections/>'
             comm_xml = (
                 f'<Communications{method}>'
-                f'{connections_xml}'
+                f'{config}{connections_xml}'
                 f'</Communications>'
             )
 
@@ -1572,6 +1573,7 @@ class ModuleBuilder(L5xElementBuilder):
     _catalog_table: Union[Dict[Tuple[int, int, int], str], None] = None
     _profile_records: dict = field(default_factory=dict)
     _connection_symbols: dict = field(default_factory=dict)
+    _config_symbols: dict = field(default_factory=dict)
 
     def _ip_from_data_collection(self, icp_slot: int) -> str:
         """Look up the Ethernet IP for a local backplane module via RxDataCollection.
@@ -1883,6 +1885,20 @@ class ModuleBuilder(L5xElementBuilder):
             from acd.l5x.connection_fields import module_connections
             module._source_connections, module._connection_issues, module._linked_descriptors = module_connections(
                 self._cur, self._object_id, name, self._connection_symbols)
+            module._config_reference = [bytes(a.value) for a in r.extended_records if a.attribute_id == 0x13e]
+            if not module._config_reference and getattr(r, '_terminal_config_reference', False):
+                address = struct.unpack_from('<I', e1, 32)[0]
+                target = self._config_symbols.get(address)
+                if target is None:
+                    module._connection_issues.append(dict(code='module-config', owner=name,
+                        reason='No unique controller-scoped storage for the configuration address'))
+                else:
+                    module._config_reference = [struct.pack('<I', target)]
+            from acd.l5x.module_config import config_script
+            try:
+                module._script_xml = config_script(e1, self._profile_records)
+            except (ValueError, EOFError, struct.error) as error:
+                module._connection_issues.append(dict(code='module-config-script', owner=name, reason=str(error)))
         module._record_oid = self._object_id
         module._physical_profile = profile
         module._profile_problem = profile_problem
@@ -3364,15 +3380,15 @@ class ControllerBuilder(L5xElementBuilder):
                 sources.append((name, mod_oid, parsed, metadata))
 
             from acd.l5x.module_profile import profile_records
-            from acd.l5x.connection_identity import symbol_index
+            from acd.l5x.connection_identity import connection_indexes
             owned_profiles = profile_records(self._cur, self._object_id)
-            symbols = symbol_index(self._cur, self._object_id)
+            symbols, configs = connection_indexes(self._cur, self._object_id)
             modid_to_name = parent_names([(name, parsed) for name, _, parsed, _ in sources])
             modules = []
             for name, mod_oid, parsed, metadata in sources:
                 builder = ModuleBuilder(self._cur, mod_oid, modid_to_name,
                                         _catalog_table=self._catalog_table, _profile_records=owned_profiles,
-                                        _connection_symbols=symbols)
+                                        _connection_symbols=symbols, _config_symbols=configs)
                 try:
                     modules.append(builder.build_from_descriptor(name, parsed, metadata))
                 except ModuleDescriptorError as exc:
