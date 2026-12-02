@@ -43,6 +43,7 @@ def numeric_xml(kind, dimension_text, raw):
     if kind == 'BOOL' and any(v not in ('0', '1') for v in values):
         raise ValueError('Invalid BOOL value')
     # L5K stores array elements in one flat sequence; Dimensions carries shape.
+    from acd.l5x.l5k_format import wrap_data
     l5k = '[' + ','.join(values) + ']' if shape else values[0]
     radix = 'Float' if kind in ('REAL', 'LREAL') else 'Decimal'
     if not shape:
@@ -53,6 +54,7 @@ def numeric_xml(kind, dimension_text, raw):
                            for index, value in zip(indices, values))
         decorated = (f'<Array DataType="{kind}" Dimensions="{",".join(map(str, shape))}" '
                      f'Radix="{radix}">{elements}</Array>')
+    l5k = wrap_data(l5k)
     return f'<Data Format="L5K"><![CDATA[{l5k}]]></Data><Data Format="Decorated">{decorated}</Data>'
 
 

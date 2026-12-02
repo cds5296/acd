@@ -309,7 +309,8 @@ class ValueEncoder:
         if len(data) != expected:
             raise UnresolvedValue('value buffer size does not match declared layout')
         node = self.decode(kind, data, dimensions=shape)
-        l5k = '<Data Format="L5K">' + _cdata(self.l5k(node)) + '</Data>'
+        from acd.l5x.l5k_format import wrap_data
+        l5k = '<Data Format="L5K">' + _cdata(wrap_data(self.l5k(node))) + '</Data>'
         if node[0] == 'string':
             active = ''.join(_escape_byte(b) for b in node[3][:node[2]])
             return l5k + f'<Data Format="String" Length="{node[2]}">' + _cdata("'" + active + "'") + '</Data>'
