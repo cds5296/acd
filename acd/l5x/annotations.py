@@ -63,8 +63,11 @@ def sort_key(ref, resolved, mapping):
     return category, parts
 
 
-def cdata(text):
-    return '<![CDATA[' + text.replace('\r\n', '\n').replace(']]>', ']]]]><![CDATA[>').replace('\r', ']]>&#13;<![CDATA[') + ']]>'
+def cdata(text, *, literal_newlines=False):
+    content = text.replace('\r\n', '\n').replace(']]>', ']]]]><![CDATA[>')
+    if not literal_newlines:
+        content = content.replace('\r', ']]>&#13;<![CDATA[')
+    return '<![CDATA[' + content + ']]>'
 
 
 def operand_list_xml(tag, entries, collection, item):
@@ -79,7 +82,7 @@ def operand_list_xml(tag, entries, collection, item):
     if not rows:
         return ''
     return f'<{collection}>' + ''.join(
-        f'<{item} Operand="' + _escape_xml_attr(target) + '">' + cdata(tag._sanitize_xml_text(text)) + f'</{item}>'
+        f'<{item} Operand="' + _escape_xml_attr(target) + '">' + cdata(tag._sanitize_xml_text(text), literal_newlines=item == "Comment") + f'</{item}>'
         for _, target, text in rows
     ) + f'</{collection}>'
 

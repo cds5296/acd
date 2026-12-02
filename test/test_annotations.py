@@ -107,3 +107,10 @@ def test_duplicate_member_identity_remains_unresolved(monkeypatch):
     assert mapping == {1: None}
     assert annotations.operand('.!00000001', mapping) is None
     db.close()
+
+def test_member_comments_serialize_literal_source_line_endings():
+    payload = 'a\rb\r\rc\r\nd]]>e'
+    tag = SimpleNamespace(_comments=[('.2', payload)], _sanitize_xml_text=lambda text: text)
+    output = comments_xml(tag)
+    assert 'a\rb\r\rc\nd' in output
+    assert ET.fromstring(output).findtext('Comment') == 'a\nb\n\nc\nd]]>e'
