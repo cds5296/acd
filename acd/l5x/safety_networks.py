@@ -8,13 +8,14 @@ def number(value):
 
 
 def decode(version, metadata):
-    if version != 166:
+    size = {166: 946, 169: 950, 174: 1504}.get(version)
+    if size is None:
         return None, {}
-    if len(metadata) != 946:
+    if len(metadata) != size:
         raise ValueError('Unsupported safety-network metadata length')
     value = int.from_bytes(metadata[0x131:0x137], 'little')
     count = struct.unpack_from('<H', metadata, 0x36e)[0]
-    if 0x370 + 8 * count > len(metadata):
+    if count > 8:  # Eight entries fit the verified table before subsequent fields.
         raise ValueError('Safety-network table exceeds module metadata')
     ports = {}
     seen = set()
