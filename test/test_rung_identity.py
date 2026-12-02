@@ -122,7 +122,7 @@ def test_link_only_public_project_keeps_scoped_comment(tmp_path):
     expected = ET.parse(resources / 'ACDTestsWithAOI.L5X').findall(path)
     actual = ET.parse(result).findall(path)
     assert [(r.get('Number'), r.findtext('Comment')) for r in actual if r.find('Comment') is not None] == [
-        (r.get('Number'), r.findtext('Comment')[1:-1])
+        (r.get('Number'), r.findtext('Comment'))
         for r in expected if r.find('Comment') is not None]
 
 
