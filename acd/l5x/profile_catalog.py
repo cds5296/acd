@@ -28,6 +28,13 @@ def profile_catalog_number(profile, identity, major, minor):
     number = numbers[0].text
     ports = {port.kind for port in profile.ports.values()}
 
+    # The POINT discrete identities reported in upstream #77 have a series
+    # suffix. Qualify the source model and revision before using that spelling.
+    if 'PointIO' in ports and major == 3:
+        if identity == (1, 7, 216) and number == '1734-IB8' and minor in (1, 31):
+            return '1734-IB8/C'
+        if identity == (1, 7, 232) and number == '1734-OB8' and minor == 1:
+            return '1734-OB8/C'
     if identity[0] == 1:
         for models, port, revisions, series in VERIFIED_SERIES:
             if number in models and port in ports and (major, minor) in revisions:

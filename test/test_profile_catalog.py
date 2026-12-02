@@ -31,3 +31,11 @@ def test_documented_port_and_revision_select_the_adapter_series():
         assert resolve(adapter, 'PointIO', (1, 12, 1), revision) == '1734-AENTR/' + expected
     assert resolve(adapter, 'PointIO', (1, 12, 1), (6, 1)) is None
     assert resolve(adapter, 'PointIO', (2, 12, 1), (5, 1)) is None
+
+
+def test_point_discrete_catalog_requires_the_matching_model_identity_and_revision():
+    for model, code in [('1734-IB8', 216), ('1734-OB8', 232)]:
+        field = f'<CatNum>{model}</CatNum>'
+        assert resolve(field, 'PointIO', (1, 7, code), (3, 1)) == model + '/C'
+        assert resolve(field, 'PointIO', (1, 7, code + 1), (3, 1)) is None
+        assert resolve(field, 'PointIO', (1, 7, code), (4, 1)) is None

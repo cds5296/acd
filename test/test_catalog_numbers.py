@@ -72,7 +72,7 @@ def test_builtin_table_invariants():
     # the table is the documented size. (Note: two distinct triples may share
     # a catalog value -- e.g. firmware variants of the same device -- which is
     # legitimate and NOT flagged here.)
-    assert len(CATALOG_NUMBERS) == 130, "built-in table size changed: %d" % len(CATALOG_NUMBERS)
+    assert len(CATALOG_NUMBERS) == 132, "built-in table size changed: %d" % len(CATALOG_NUMBERS)
     for key, value in CATALOG_NUMBERS.items():
         assert isinstance(key, tuple) and len(key) == 3, "key must be a 3-tuple: %r" % (key,)
         for component in key:
@@ -93,3 +93,8 @@ def test_controllogix_l7x_ids_resolve_natively():
     assert catalog_number_for_identity((1, 14, 92)) == "1756-L71"
     assert catalog_number_for_identity((1, 14, 93)) == "1756-L72"
     assert catalog_number_for_identity((1, 14, 94)) == "1756-L73"
+
+
+def test_additional_controller_and_drive_identities():
+    assert catalog_number_for_identity((1, 14, 96)) == '1756-L75'
+    assert catalog_number_for_identity((1, 150, 9)) == 'PowerFlex 525-EENET'
