@@ -46,7 +46,7 @@ def operand(cursor, rx, raw, declaration_id, collection):
             "AND pc.record_type!=512", (collection,)).fetchall()
         if owners != [(controller,)]:
             raise ValueError('Alias target is outside its controller')
-    if cursor.execute('SELECT 1 FROM ambiguous_alias_ids WHERE object_id IN (?,?,?,?)',
+    if cursor.execute('SELECT 1 FROM ambiguous_operand_ids WHERE object_id IN (?,?,?,?)',
                       (declaration_id, target_id, collection, target_collection)).fetchone():
         raise ValueError('Ambiguous alias identity')
     if (len(target) < 82 or target[8:12] != struct.pack('<HH', 63, 0x6b)
@@ -65,7 +65,7 @@ def operand(cursor, rx, raw, declaration_id, collection):
         if (len(rows) != 1 or not rows[0][0] or rows[0][0].startswith('$')
                 or len(rows[0][1]) < 12 or struct.unpack_from('<HH', rows[0][1], 8)
                 not in ((166, 0x69), (169, 0x69), (174, 0x69))
-                or cursor.execute('SELECT 1 FROM ambiguous_alias_ids WHERE object_id=?', (module,)).fetchone()):
+                or cursor.execute('SELECT 1 FROM ambiguous_operand_ids WHERE object_id=?', (module,)).fetchone()):
             raise ValueError('Missing or ambiguous module for alias operand')
         name = rows[0][0] + address[2]
     suffix = prefix[token.end():]
@@ -76,7 +76,7 @@ def operand(cursor, rx, raw, declaration_id, collection):
             "SELECT m.comp_name FROM comps m JOIN comps c ON c.object_id=m.parent_id "
             "WHERE m.object_id=? AND m.record_type=256 AND c.comp_name='RxTypeMemberCollection' "
             "AND c.record_type=0 AND c.parent_id=? AND NOT EXISTS "
-            "(SELECT 1 FROM ambiguous_alias_ids WHERE object_id IN (m.object_id,c.object_id,c.parent_id))",
+            "(SELECT 1 FROM ambiguous_operand_ids WHERE object_id IN (m.object_id,c.object_id,c.parent_id))",
             (oid, target_rx.main_record.data_type)).fetchall()
         if len(rows) != 1:
             raise ValueError('Alias member has no unique definition on its target type')
