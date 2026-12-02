@@ -1763,7 +1763,7 @@ class ModuleBuilder(L5xElementBuilder):
         major_fault = "true" if parent_name == name else "false"
         from acd.l5x.keying import electronic_keying
         try:
-            ekey_state = electronic_keying(e1)
+            ekey_state = electronic_keying(e1, r.record_format_version)
         except ValueError as exc:
             log.warning("Unresolved electronic keying: {}", exc)
             ekey_state = None

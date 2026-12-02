@@ -10,7 +10,7 @@ from acd.l5x.keying import electronic_keying
 
 @pytest.mark.parametrize('unrelated,mask,expected', [(4, 31, 'CompatibleModule'), (0, 0, 'Disabled'), (255, 0, 'Disabled')])
 def test_mask_is_independent_of_first_byte(unrelated, mask, expected):
-    assert electronic_keying(bytes([unrelated]) + bytes(9) + bytes([mask, 0])) == expected
+    assert electronic_keying(bytes([unrelated]) + bytes(7) + bytes([0x83, 1, mask, 0])) == expected
 
 
 @pytest.mark.parametrize('raw', [bytes(11), bytes(10) + b'\x10\x00'])
