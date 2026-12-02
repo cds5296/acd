@@ -1,3 +1,4 @@
+import pytest
 import struct
 
 from acd.l5x.conversion_notes import ConversionNotes
@@ -121,3 +122,51 @@ def test_protected_routine_is_recorded_in_project_notes():
         "Routines whose content could not be read (likely source-protected), "
         "exported with no rungs: 'Widget/Main'"
     ]
+
+@pytest.mark.parametrize("layout", [None, "complete-counted"])
+def test_protected_archive_preserves_readable_aoi_and_refuses_strict_export(tmp_path, layout):
+    from xml.etree import ElementTree as ET
+    import gzip
+    from pathlib import Path
+    from acd.api import ConvertAcdToL5x
+    from acd.l5x.completeness import IncompleteExportError
+    from acd.l5x.export_l5x import ExportL5x
+    from acd.record.rx import ENCRYPTED_ENVELOPE_MAGIC
+    from acd.zip.write_acd import build_acd_bytes
+
+    source = Path(__file__).resolve().parents[1] / "resources/ACDTestsWithAOI.ACD"
+    opened = ExportL5x(source, str(tmp_path / "extract"))
+    try:
+        name, oid = opened._cur.execute(
+            "SELECT a.comp_name,a.object_id FROM comps a JOIN comps c ON c.object_id=a.parent_id "
+            "WHERE c.comp_name='RxUDIDefinitionCollection' AND a.record_type=256 LIMIT 1"
+        ).fetchone()
+        files, names, footer = dict(opened._raw_files), opened._file_order, opened._footer_unknown
+    finally:
+        opened._db.close()
+    compressed = files["Comps.Dat"].startswith(bytes.fromhex("1f8b"))
+    dat = bytearray(gzip.decompress(files["Comps.Dat"]) if compressed else files["Comps.Dat"])
+    stop, pos = struct.unpack_from("<II", dat, 8)
+    changed = 0
+    while pos <= stop:
+        ident, size = struct.unpack_from("<HI", dat, pos)
+        assert size >= 6
+        if ident == 0xfafa and struct.unpack_from("<I", dat, pos + 22)[0] == oid:
+            assert size >= 154 + 82
+            struct.pack_into("<I", dat, pos + 154 + 78, ENCRYPTED_ENVELOPE_MAGIC)
+            changed += 1
+        pos += size
+    assert changed == 1
+    files["Comps.Dat"] = gzip.compress(dat) if compressed else bytes(dat)
+    archive = tmp_path / "protected.ACD"
+    archive.write_bytes(build_acd_bytes(files, names, footer))
+    preview = tmp_path / "preview.L5X"
+    result = ConvertAcdToL5x(archive, preview, rx_attribute_layout=layout).extract()
+    aoi = next(a for a in ET.parse(preview).iter("AddOnInstructionDefinition") if a.get("Name") == name)
+    assert aoi.get("Revision") is None and aoi.find("LocalTags") is None
+    assert aoi.findall("./Routines/Routine")
+    assert any(i["code"] == "protected-aoi" and i["owner"] == name for i in result.diagnostics)
+    strict = tmp_path / "strict.L5X"
+    with pytest.raises(IncompleteExportError):
+        ConvertAcdToL5x(archive, strict, rx_attribute_layout=layout, allow_incomplete=False).extract()
+    assert not strict.exists()
