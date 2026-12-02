@@ -820,6 +820,10 @@ class Module(L5xElement):
         key = (self.vendor, self.product_type, self.product_code)
         self._missing_slot_ports = []
         port_defs = PORT_STRUCTURES.get(key)
+        from acd.l5x.module_profile import physical_xml
+        source = physical_xml(self, port_defs)
+        if source is not None:
+            return source
         if port_defs is None:
             return '<Ports/>'
 
@@ -847,6 +851,9 @@ class Module(L5xElement):
                 slot = self._slot
                 if upstream_str == "false" and self._backplane_slot not in (None, 0xffff):
                     slot = self._backplane_slot
+                quick_slot = getattr(self, '_controller_slot', None)
+                if is_root and pd.port_type == 'ICP' and quick_slot is not None:
+                    slot = quick_slot if slot in (None, 0xffffffff, quick_slot) else None
                 if slot in (None, 0xffffffff):
                     self._missing_slot_ports.append(pd.port_id)
                     addr_attr = ""
@@ -921,6 +928,9 @@ class Routine(L5xElement):
     _st_lines: List[Tuple[int, str]] = field(default_factory=list)
 
     def to_xml(self) -> str:
+        if self.type in ("FBD", "SFC") and getattr(self, "_graph_xml", None):
+            return (f'<Routine Name="{_escape_xml_attr(self.name)}" Type="{self.type}">\n'
+                    f'{self._graph_xml}\n</Routine>')
         if self.type == "ST":
             lines = []
             for number, text in self._st_lines:
@@ -1485,6 +1495,7 @@ class ModuleBuilder(L5xElementBuilder):
     _modid_to_name: Dict[int, str] = field(default_factory=dict)
     # Optional richer CIP-identity -> catalog-number table (None -> built-in only).
     _catalog_table: Union[Dict[Tuple[int, int, int], str], None] = None
+    _profile_records: dict = field(default_factory=dict)
 
     def _ip_from_data_collection(self, icp_slot: int) -> str:
         """Look up the Ethernet IP for a local backplane module via RxDataCollection.
@@ -1671,7 +1682,19 @@ class ModuleBuilder(L5xElementBuilder):
             ip_len = struct.unpack("<H", e1[0x30:0x32])[0]
             if ip_len:
                 ip_address = e1[0x32:0x32 + ip_len].rstrip(b"\x00").decode("ascii", errors="replace")
-        if not ip_address and slot:
+        profile = None
+        profile_problem = None
+        if r.record_format_version == 166 and len(e1) == 946:
+            from acd.l5x.module_profile import owned_profile
+            try:
+                profile = owned_profile(self._profile_records, e1)
+            except (ValueError, KeyError, EOFError, struct.error) as exc:
+                profile_problem = str(exc)
+        if not ip_address and profile is not None:
+            addresses = {p.address for p in profile.ports.values() if p.kind == 'EN' and p.address}
+            if len(addresses) == 1:
+                ip_address = addresses.pop()
+        elif not ip_address and slot:
             ip_address = self._ip_from_data_collection(slot)
 
         # For modules that own a remote backplane (e.g. remote chassis EN2T), the Output
@@ -1718,7 +1741,9 @@ class ModuleBuilder(L5xElementBuilder):
         comm_method: Union[str, None] = None
         connections: List[Tuple[str, str, str]] = []
         extended_properties = ""
-        if slot or ip_address:
+        if profile is not None:
+            comm_method, extended_properties = profile.method, profile.properties
+        elif slot or ip_address:
             comm_method, extended_properties = self._comms_from_data_collection(
                 slot, ip_address
             )
@@ -1778,6 +1803,10 @@ class ModuleBuilder(L5xElementBuilder):
             )
         except ValueError as exc:
             module._safety_network_problem = str(exc)
+        module._physical_profile = profile
+        module._profile_problem = profile_problem
+        if profile is not None:
+            module._owned_profile_ports = {i: (p.kind, p.address, p.size) for i,p in profile.ports.items()}
         return module
 
 
@@ -2996,7 +3025,8 @@ class ControllerBuilder(L5xElementBuilder):
             raise Exception("Does not contain exactly one root controller node")
 
         root_id = results[0][1]
-        r = RxGeneric.from_bytes(results[0][4])
+        from acd.l5x.comm_path import read_controller_record
+        r = read_controller_record(results[0][4], results[0][0])
         self._cur.execute(
             "SELECT tag_reference, record_string FROM comments WHERE parent=? "
             "AND member_ref=0 AND rung_content=0 AND record_type IN (1, 2)",
@@ -3022,36 +3052,16 @@ class ControllerBuilder(L5xElementBuilder):
         sfc_restart_position = _decode_utf16(0x70)
         sfc_last_scan = _decode_utf16(0x71)
 
-        # CommPath prefix (key 0x06A): may be in kaitai extended_records (usually empty),
-        # or in the LastAttributeRecord appended after the counted records (value length
-        # is stored as len_value where actual data = len_value - 4 bytes, UTF-16-LE).
-        from acd.l5x.comm_path import decode_comm_path
-        _comm_path_prefix: Union[str, None] = None
-        if 0x06A in extended_records:
-            _cp_raw = extended_records[0x06A]
-            _cp_str = decode_comm_path(_cp_raw)
-            if _cp_str:
-                _comm_path_prefix = _cp_str
-        else:
-            # LastAttributeRecord tail: located after the (count_record - 1) parsed records.
-            # Header layout: parent_id(4) + unique_tag_id(4) + record_format_version(2) +
-            #   cip_type(2) + comment_id(2) = 14 bytes, then main_record(60), then
-            #   len_record(4) + count_record(4) = 82 bytes total before first AttributeRecord.
-            _raw_record = bytes(results[0][4])
-            _rec_offset = 82
-            for _er in r.extended_records:
-                _rec_offset += 4 + 4 + len(bytes(_er.value))
-            _tail = _raw_record[_rec_offset:]
-            if len(_tail) >= 8:
-                _last_attr_id = struct.unpack_from("<I", _tail, 0)[0]
-                _last_len_value = struct.unpack_from("<I", _tail, 4)[0]
-                if _last_attr_id == 0x06A and _last_len_value >= 4:
-                    _actual_len = _last_len_value - 4
-                    if len(_tail) >= 8 + _actual_len and _actual_len > 0:
-                        _cp_val = _tail[8: 8 + _actual_len]
-                        _cp_str = decode_comm_path(_cp_val)
-                        if _cp_str:
-                            _comm_path_prefix = _cp_str
+        from acd.l5x.comm_path import controller_route, finish_controller_route
+        route_problems = []
+        try:
+            prefix = controller_route(r, bytes(results[0][4]))
+            comm_path = finish_controller_route(prefix, self._cur, results[0][1])
+        except ValueError as exc:
+            comm_path = None
+            reason = f"CommPath: {exc}"
+            route_problems.append(reason)
+            log.warning("Controller {}: {}", results[0][0], reason)
 
         if 0x75 in extended_records:
             sn_raw = hex(struct.unpack("<I", extended_records[0x75])[0])[2:].zfill(8)
@@ -3257,11 +3267,13 @@ class ControllerBuilder(L5xElementBuilder):
                 name = '?' if db_name.startswith('$') and db_name.endswith('$') else db_name
                 sources.append((name, mod_oid, parsed, metadata))
 
+            from acd.l5x.module_profile import profile_records
+            owned_profiles = profile_records(self._cur, self._object_id)
             modid_to_name = parent_names([(name, parsed) for name, _, parsed, _ in sources])
             modules = []
             for name, mod_oid, parsed, metadata in sources:
                 builder = ModuleBuilder(self._cur, mod_oid, modid_to_name,
-                                        _catalog_table=self._catalog_table)
+                                        _catalog_table=self._catalog_table, _profile_records=owned_profiles)
                 try:
                     modules.append(builder.build_from_descriptor(name, parsed, metadata))
                 except ModuleDescriptorError as exc:
@@ -3323,16 +3335,6 @@ class ControllerBuilder(L5xElementBuilder):
             major_rev = "0"
             minor_rev = "0"
 
-        comm_path = _comm_path_prefix
-        if comm_path and comm_path.casefold().endswith("\\backplane\\"):
-            slots = [m._slot for m in modules if m.major_fault == "true"]
-            if len(slots) == 1 and slots[0] not in (None, 0xFFFFFFFF):
-                comm_path += str(slots[0])
-            else:
-                log.warning("Controller {}: omitting incomplete backplane CommPath without a known slot",
-                            controller_name)
-                comm_path = None
-
         controller = Controller(
             controller_name,
             "Target",
@@ -3367,11 +3369,19 @@ class ControllerBuilder(L5xElementBuilder):
         )
         # Diagnostics: controller-scoped tags that could not be faithfully
         # reconstructed (see the tag loop above). Empty when everything parsed.
+        from acd.l5x.module_profile import associate_ports
+        associate_ports(controller.modules)
+        if len(modules) > 1 and all(getattr(m, '_physical_profile', None) for m in modules):
+            from acd.l5x.module_order import order_modules
+            try:
+                controller.modules = order_modules(modules)
+            except ValueError as exc:
+                module_issues.append(dict(code='module-order', owner=controller_name, reason=str(exc)))
         controller._module_issues = module_issues
         controller._skipped_tags = skipped_tags
         from acd.l5x.controller_fields import description_xml, topology
         controller._description_xml = description_xml(comment_results)
-        controller._metadata_problems = []
+        controller._metadata_problems = route_problems
         try:
             if len(modes) > 1:
                 raise ValueError("Conflicting controller Ethernet topology attributes")
@@ -3387,6 +3397,7 @@ class ControllerBuilder(L5xElementBuilder):
 @dataclass
 class ProjectBuilder:
     quick_info_filename: PathLike
+    controller: Optional[Controller] = None
 
     def build(self) -> RSLogix5000Content:
         element = ET.parse(self.quick_info_filename)
@@ -3440,9 +3451,12 @@ class ProjectBuilder:
         export_options = (
             "NoRawData L5KData DecoratedData ForceProtectedEncoding AllProjDocTrans"
         )
+        if self.controller is not None:
+            from acd.l5x.controller_fields import apply_controller_slot
+            apply_controller_slot(rslogix_content_element, self.controller)
         return RSLogix5000Content(
             target_name,
-            None,
+            self.controller,
             schema_revision,
             software_revision,
             target_name,

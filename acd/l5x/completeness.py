@@ -86,7 +86,7 @@ def assess(project):
     for scope, owner in owners:
         for routine in owner.routines:
             if routine.type not in ('RLL', 'ST'):
-                add('routine-body', owner.name + '/' + routine.name, 'Unsupported executable routine type ' + routine.type)
+                add('routine-body', owner.name + '/' + routine.name, getattr(routine, '_graph_issue', 'Unsupported executable routine type ' + routine.type))
             for number, text in enumerate(routine.rungs):
                 for token in re.findall(r'@([0-9A-Fa-f]+)@', text or ''):
                     oid = int(token, 16)
@@ -99,6 +99,11 @@ def assess(project):
             add('module-inhibition', module.name, 'Unsupported module inhibition layout')
         if hasattr(module, '_build_ports_xml'):
             module._build_ports_xml()  # Discover missing configured sizes before writing.
+        if getattr(module, '_profile_problem', None):
+            add('module-profile', module.name, module._profile_problem)
+        if getattr(getattr(module, '_physical_profile', None), 'bounded_prefix', False):
+            add('module-profile-boundary', module.name,
+                'Complete child elements recovered; enclosing XML delimiter is outside the supplied value')
         if module.catalog_number.startswith('CIP-') or not module.catalog_number:
             add('catalog', module.name, 'Module catalog identity is unresolved')
         if not getattr(module, '_ekey_state', None):

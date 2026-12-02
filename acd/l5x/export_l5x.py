@@ -247,6 +247,8 @@ class ExportL5x:
             from acd.l5x.safety_map import materialize as materialize_map
             materialize_map(self._controller, self._cur)
             self._populate_st()
+            from acd.l5x.graphic_export import attach_graphs
+            attach_graphs(self._cur, self._controller, self.st_decoder)
         return self._controller
 
     def _populate_st(self):
@@ -315,9 +317,8 @@ class ExportL5x:
 
     def _build_project(self):
         project = ProjectBuilder(
-            Path(os.path.join(self._temp_dir, "QuickInfo.XML"))
+            Path(os.path.join(self._temp_dir, "QuickInfo.XML")), controller=self.controller
         ).build()
-        project.controller = self.controller
         project.conversion_notes = list(self._st_notes)
         project._st_diagnostics = list(self._st_diagnostics)
         project._raw_files = self._raw_files
