@@ -2847,12 +2847,6 @@ class ProgramBuilder(L5xElementBuilder):
         tags = unique_tags(tags)
 
 
-        self._cur.execute(
-            "SELECT tag_reference, record_string FROM comments WHERE parent="
-            + str((r.comment_id * 0x10000) + r.cip_type)
-        )
-        comment_results = self._cur.fetchall()
-
         # SynchronizeRedundancyDataAfterExecution: present only for redundant controllers.
         # The binary does not expose a per-program flag for this attribute — it is implicit
         # for all programs in a redundant controller project.
