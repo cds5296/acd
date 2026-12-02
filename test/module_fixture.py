@@ -27,7 +27,7 @@ def _component(oid, parent, name, record, excluded_word=False, trailer=b''):
 
 
 def module_acd(directory, descriptors, *, final_padding=True, profile=None,
-               revision=166, excluded_word=False, trailer=b''):
+               revision=166, excluded_word=False, profile_revision=36, trailer=b''):
     source = Path(__file__).resolve().parents[1] / 'resources' / 'ACDTestsWithAOI.ACD'
     export = ExportL5x(source, str(directory / 'source-db'))
     try:
@@ -65,11 +65,18 @@ def module_acd(directory, descriptors, *, final_padding=True, profile=None,
     if profile is not None:
         instance, xml = profile
         data = bytearray(82)
-        struct.pack_into('<HHH', data, 8, 36, 0x6a, instance)
+        struct.pack_into('<HHH', data, 8, profile_revision, 0x6a, instance)
+        if profile_revision == 38:
+            data.extend(struct.pack('<II16xII2x', 100, 16, 101, 2))
         data.extend(struct.pack('<II', 0x66, len(xml)) + xml)
-        data.extend(struct.pack('<II8x', 2, 8))
-        struct.pack_into('<II', data, 74, len(data) - 74, 2)
-        dat.extend(_component(0xc0debef0, data_collection, 'TestProfile', data))
+        if profile_revision == 38:
+            data.extend(struct.pack('<II8x', 1, 8))
+            struct.pack_into('<II', data, 74, len(data) - 74 - 4 * excluded_word, 4)
+            dat.extend(_component(0xc0debef0, data_collection, 'TestProfile', data, excluded_word))
+        else:
+            data.extend(struct.pack('<II8x', 2, 8))
+            struct.pack_into('<II', data, 74, len(data) - 74, 2)
+            dat.extend(_component(0xc0debef0, data_collection, 'TestProfile', data))
     struct.pack_into('<I', dat, 8, len(dat) - 1)
     files['Comps.Dat'] = gzip.compress(dat) if compressed else bytes(dat)
     path = directory / 'module.ACD'

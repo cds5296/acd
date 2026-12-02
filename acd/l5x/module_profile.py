@@ -115,7 +115,7 @@ def public_markup(document):
     return document[begin:end].decode('utf-8').replace('\r\n', '\n')
 
 
-def owned_profile(records, metadata):
+def owned_profile(records, metadata, *, chassis_only=False):
     instance, = struct.unpack_from('<I', metadata, 36)
     raw = records.get(instance)
     if raw is None:
@@ -123,6 +123,20 @@ def owned_profile(records, metadata):
     parsed = RxGeneric.from_bytes(raw)
     if parsed.cip_type != 0x6a or parsed.comment_id != instance:
         raise ValueError('Unexpected module profile identity')
+    if chassis_only:
+        # The rev-173 descriptor references a rev-38 profile. Its port XML is
+        # the third attribute, fully bounded even when compat omits the fourth.
+        fields = parsed.extended_records
+        if (parsed.record_format_version != 38 or parsed.count_record != 4
+                or [(a.attribute_id, a.len_value) for a in fields[:2]] != [(100, 16), (101, 2)]
+                or len(fields) not in (3, 4) or fields[2].attribute_id != 0x66):
+            raise ValueError('Unsupported chassis port profile layout')
+        final = 82 + sum(8 + a.len_value for a in fields[:3])
+        if final + 8 > len(raw):
+            raise ValueError('Incomplete final chassis profile header')
+        key, size = struct.unpack_from('<II', raw, final)
+        if key != 1 or len(raw) - final - 8 not in (size, size - 4):
+            raise ValueError('Invalid final chassis profile attribute')
     try:
         root, partial, document = profile_root(raw, parsed)
     except ET.ParseError as error:
@@ -131,11 +145,15 @@ def owned_profile(records, metadata):
     if len(sections) != 1 or len(public) > 1 or any(section.attrib for section in public):
         raise ValueError('Missing or ambiguous module profile sections')
     ports = {}
+    seen_ids = set()
     for node in sections[0].findall('Port'):
         pid = int(node.attrib['Id'])
-        if pid in ports or pid < 1:
+        if pid in seen_ids or pid < 1:
             raise ValueError('Invalid or duplicate physical port ID')
+        seen_ids.add(pid)
         kind = node.attrib['Type']
+        if chassis_only and kind not in ('ICP', 'Compact'):
+            continue
         address = node.get('Addr')
         if address is not None:
             if kind == 'EN':
@@ -152,6 +170,8 @@ def owned_profile(records, metadata):
         if size is not None and not (size.isascii() and size.isdecimal()):
             raise ValueError('Invalid configured bus size')
         ports[pid] = Port(kind, address, None if direction is None else direction == 'True', bool(buses), size)
+    if chassis_only:
+        return ModuleProfile(ports, None, '', False)
     methods = sections[0].findall('CF')
     method = (methods[0].text or '') if methods else None
     if len(methods) > 1 or (method is not None and not (method.isascii() and method.isdecimal())):
@@ -175,11 +195,11 @@ def associate_ports(modules):
         index[module.name] = None if module.name in index else module
         module._connected_profile_ports = set()
     for module in modules:
-        profile = getattr(module, '_physical_profile', None)
+        profile = getattr(module, '_physical_profile', None) or getattr(module, '_chassis_profile', None)
         if profile is None or not profile.ports:
             continue
         parent = index.get(module.parent_module)
-        parent_profile = getattr(parent, '_physical_profile', None)
+        parent_profile = getattr(parent, '_physical_profile', None) or getattr(parent, '_chassis_profile', None)
         parent_port = None if not parent_profile else parent_profile.ports.get(module.parent_mod_port_id)
         matching = [i for i, p in profile.ports.items() if parent_port and p.kind == parent_port.kind]
         dirs = {}
@@ -198,9 +218,29 @@ def associate_ports(modules):
                 parent._connected_profile_ports.add(module.parent_mod_port_id)
 
 
+def chassis_port_xml(module):
+    """Render only observed chassis ports. Leave other ports to the existing writer."""
+    profile = getattr(module, '_chassis_profile', None)
+    if profile is None:
+        return {}
+    directions = getattr(module, '_profile_directions', {})
+    result = {}
+    for pid, port in profile.ports.items():
+        address = '' if port.address is None else f' Address="{port.address}"'
+        direction = directions.get(pid, port.upstream)
+        upstream = '' if direction is None else f' Upstream="{str(direction).lower()}"'
+        opening = f'<Port Id="{pid}"{address} Type="{port.kind}"{upstream}'
+        if port.bus:
+            size = '' if port.size is None else f' Size="{port.size}"'
+            result[pid] = f'{opening}>\n<Bus{size}/>\n</Port>\n'
+        else:
+            result[pid] = f'{opening}/>\n'
+    return result
+
+
 def physical_xml(module, definitions):
     directions = getattr(module, '_profile_directions', None)
-    if directions is None:
+    if directions is None or getattr(module, '_physical_profile', None) is None:
         return None
     known = {pd.port_id: pd for pd in definitions or ()}
     result = []
