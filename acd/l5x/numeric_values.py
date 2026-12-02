@@ -1,4 +1,5 @@
 """Source-backed primitive values, detached from the database before export."""
+from decimal import Decimal, ROUND_HALF_UP
 import itertools
 import math
 import re
@@ -22,12 +23,33 @@ def dimensions(text):
     return tuple(map(int, parts))
 
 
+def decorated_real(value):
+    """Shortest bounded fixed-point spelling that round-trips to this binary32."""
+    if value == 0 and math.copysign(1, value) < 0:
+        return '-0'
+    if abs(value) < 1e9:
+        exact = Decimal.from_float(value)
+        word = struct.pack('<f', value)
+        for places in range(10):
+            rounded = exact.quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP)
+            if struct.pack('<f', float(rounded)) == word:
+                text = format(rounded, 'f')
+                return text if '.' in text else text + '.0'
+    return real_l5k(value)
+
+
 def number_text(value, kind):
     if kind in ('REAL', 'LREAL'):
         if not math.isfinite(value):
             raise ValueError('Nonfinite floating-point value is unsupported')
-        return format(value, '.9g' if kind == 'REAL' else '.17g')
+        return decorated_real(value) if kind == 'REAL' else format(value, '.17g')
     return str(value)
+
+
+def real_l5k(value):
+    # Nine significant digits suffice for a finite IEEE binary32 round trip.
+    mantissa, exponent = f'{value:.8e}'.split('e')
+    return f'{mantissa}e{int(exponent):+04d}'
 
 
 def numeric_xml(kind, dimension_text, raw):
@@ -38,12 +60,30 @@ def numeric_xml(kind, dimension_text, raw):
     width = struct.calcsize('<' + FORMATS[kind])
     if raw is None or len(raw) != count * width:
         raise ValueError('Missing or incorrectly sized primitive value buffer')
-    values = [number_text(item[0], kind) for item in
-              struct.iter_unpack('<' + FORMATS[kind], raw)]
+    numbers = [value for value, in struct.iter_unpack('<' + FORMATS[kind], raw)]
+    values = []
+    literals = []
+    for index, value in enumerate(numbers):
+        if kind == 'REAL' and shape and not math.isfinite(value):
+            # Read the original word: converting a NaN to a Python float can
+            # change its payload. Only these binary32 array spellings are verified.
+            word = struct.unpack_from('<I', raw, index * width)[0]
+            spelling = {
+                0x7FC00001: ('1.#QNAN', '1.#QNAN000e+000'),
+                0x7F800000: ('1.$', '1.#INF0000e+000'),
+            }.get(word)
+            if spelling is None:
+                raise ValueError('Unsupported nonfinite REAL array encoding')
+            display, literal = spelling
+        else:
+            display = number_text(value, kind)
+            literal = real_l5k(value) if kind == 'REAL' else display
+        values.append(display)
+        literals.append(literal)
     if kind == 'BOOL' and any(v not in ('0', '1') for v in values):
         raise ValueError('Invalid BOOL value')
     # L5K stores array elements in one flat sequence; Dimensions carries shape.
-    l5k = '[' + ','.join(values) + ']' if shape else values[0]
+    l5k = '[' + ','.join(literals) + ']' if shape else literals[0]
     radix = 'Float' if kind in ('REAL', 'LREAL') else 'Decimal'
     if not shape:
         decorated = f'<DataValue DataType="{kind}" Radix="{radix}" Value="{values[0]}"/>'
@@ -56,14 +96,43 @@ def numeric_xml(kind, dimension_text, raw):
     return f'<Data Format="L5K"><![CDATA[{l5k}]]></Data><Data Format="Decorated">{decorated}</Data>'
 
 
-def source_value(cur, oid):
+def bounded_dint_array(raw, record, tag):
+    """Read the final value only when the complete array fits the stored Rx span."""
+    if (tag.tag_type != 'Base' or tag.data_type != 'DINT' or not tag.dimensions
+            or getattr(record, 'record_format_version', None) != 36 or record.cip_type != 0x6a
+            or record.count_record != 4 or len(raw) != 74 + record.len_record):
+        return None
+    shape = dimensions(tag.dimensions)
+    attrs = record.extended_records
+    if (len(shape) != 1 or shape[0] > 0xffffffff
+            or [(a.attribute_id, a.len_value) for a in attrs] != [(1, 286), (0x64, 16), (0x65, 2)]
+            or attrs[1].value != struct.pack('<4I', shape[0], 0, 0, 1)
+            or attrs[2].value != struct.pack('<H', 0x20c4)
+            or struct.unpack_from('<I', raw, 70)[0] != getattr(tag, '_source_oid', None)):
+        return None
+    pos = 82 + sum(8 + a.len_value for a in attrs)
+    required = shape[0] * 4
+    if len(raw) < pos + 8 or struct.unpack_from('<II', raw, pos) != (0x66, required):
+        return None
+    value = raw[pos + 8:]
+    if len(value) < required:
+        raise ValueError(f'DINT array requires {required} bytes; {len(value)} within the Rx value boundary')
+    return value if len(value) == required else None
+
+
+def source_value(cur, oid, *, tag=None):
     if not oid:
         raise ValueError('Missing data-table instance')
     rows = cur.execute('SELECT record FROM comps WHERE object_id=?', (oid,)).fetchall()
     if len(rows) != 1:
         raise ValueError('Missing or ambiguous data-table instance')
-    parsed = RxGeneric.from_bytes(bytes(rows[0][0]))
+    raw = bytes(rows[0][0])
+    parsed = RxGeneric.from_bytes(raw)
     values = [bytes(a.value) for a in parsed.extended_records if a.attribute_id == 0x66]
+    if not values and tag is not None:
+        bounded = bounded_dint_array(raw, parsed, tag)
+        if bounded is not None:
+            return bounded
     if len(values) != 1:
         raise ValueError('Missing or ambiguous value attribute')
     return values[0]
@@ -78,7 +147,7 @@ def materialize(controller, cur):
                 continue
             try:
                 tag._source_value_xml = numeric_xml(kind, tag.dimensions,
-                    source_value(cur, tag._data_table_instance))
+                    source_value(cur, tag._data_table_instance, tag=tag))
                 if tag.dimensions:
                     # Tag extents are space-separated; the Decorated Array uses commas.
                     tag.dimensions = ' '.join(map(str, dimensions(tag.dimensions)))
