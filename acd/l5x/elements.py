@@ -785,7 +785,7 @@ class Module(L5xElement):
         name_attr = "" if self.name == "?" else f'Name="{self.name}" '
         attrs = (
             f'{name_attr}'
-            f'CatalogNumber="{self.catalog_number}" '
+            f'CatalogNumber="{_escape_xml_attr(self.catalog_number)}" '
             f'Vendor="{self.vendor}" '
             f'ProductType="{self.product_type}" '
             f'ProductCode="{self.product_code}" '
@@ -1862,12 +1862,17 @@ class ModuleBuilder(L5xElementBuilder):
             connections.append((conn_name, "0.0", conn_type))
 
         from acd.l5x.module_inhibition import inhibition
+        identity = (vendor, product_type, product_code)
+        table = CATALOG_NUMBERS if self._catalog_table is None else self._catalog_table
+        catalog_number = catalog_number_for_identity(identity, table=table, major_revision=major)
+        if identity not in table and (*identity, major) not in table:
+            from acd.l5x.profile_catalog import profile_catalog_number
+            catalog_number = profile_catalog_number(profile, identity, major, minor) or catalog_number
+
         module = Module(
             name,           # L5xElement._name (private)
             name,           # Module.name
-            catalog_number_for_identity(
-                (vendor, product_type, product_code), table=self._catalog_table, major_revision=major
-            ),
+            catalog_number,
             vendor,
             product_type,
             product_code,
