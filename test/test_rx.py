@@ -503,6 +503,7 @@ def test_legacy_task_program_count_limit(program_count):
         assert scheduled == ["Program%d" % i for i in range(128)]
         assert warnings == []
     else:
+        assert task._schedule_problems == ['Scheduled-program count exceeds its settings region']
         assert scheduled == []
         assert len(warnings) == 1
         assert "MainTask" in warnings[0] and "129" in warnings[0]
