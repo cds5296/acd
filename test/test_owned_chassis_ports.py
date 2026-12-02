@@ -7,11 +7,12 @@ from acd.api import ConvertAcdToL5x
 from module_fixture import module_acd, module_descriptor
 
 
-def export_ports(tmp_path, mode, xml, *, ref=0xcabc, profile_revision=38, identity=(1, 14, 108)):
+def export_ports(tmp_path, mode, xml, *, ref=0xcabc, profile_revision=38, identity=(1, 14, 108),
+                 terminal=True):
     value = module_descriptor(slot=77) + bytearray(1504 - 946)
     struct.pack_into('<HHHBB', value, 2, *identity, 34, 11)
     struct.pack_into('<I', value, 36, ref)
-    source = module_acd(tmp_path, [value], revision=173, final_padding=False,
+    source = module_acd(tmp_path, [value], revision=173, final_padding=not terminal,
                         profile=(0xcabc, xml), profile_revision=profile_revision,
                         excluded_word=True)
     out = tmp_path / 'preview.L5X'
@@ -59,3 +60,11 @@ def test_chassis_port_replaces_its_own_id_and_preserves_an_ethernet_sibling(tmp_
     assert [(p.get('Id'), p.get('Type')) for p in ports] == [('1', 'ICP'), ('2', 'Ethernet')]
     assert ports[0].get('Address') == '3'
     assert ports[0].find('Bus').get('Size') == '6'
+
+
+@pytest.mark.parametrize('mode', ['compat', 'complete-counted'])
+def test_leading_descriptor_stays_on_its_existing_port_path(tmp_path, mode):
+    xml = b'<in><Port Id="1" Type="Compact" Addr="7" Ups="False"/></in>'
+    ports, issues = export_ports(tmp_path, mode, xml, profile_revision=36, terminal=False)
+    assert not ports
+    assert not any(i['code'] == 'module-profile' for i in issues)

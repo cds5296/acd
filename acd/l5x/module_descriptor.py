@@ -51,6 +51,11 @@ def read_module_descriptor(raw):
     minimum = {166: 946, 173: 1504}.get(parsed.record_format_version, 0x30)
     if len(metadata) < minimum or len(metadata) < getattr(descriptor, 'len_value', len(metadata)):
         raise ModuleDescriptorError('Truncated module descriptor')
+    # An explicit counted read includes the final attribute in this list.
+    # Expose the same terminal layout identity as the compat prefix path.
+    if (parsed.record_format_version == 173 and len(metadata) == 1504
+            and len(attrs) == getattr(parsed, 'count_record', None) and attrs[-1] is descriptor):
+        parsed._terminal_module_size = len(metadata)
     if parsed.record_format_version == 166 and len(metadata) == 946:
         from acd.l5x.connection_identity import terminal_reference
         parsed._terminal_config_reference = terminal_reference(raw, parsed, attrs) == 0x13e
