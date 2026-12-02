@@ -49,9 +49,10 @@ def profile_root(raw, parsed):
             value = value[:-1]
         document = b'<Profile>' + value + b'</Profile>'
         return ET.fromstring(document), False, document
-    if (values or parsed.record_format_version != 36 or parsed.count_record != 4
+    metadata_size = {36: 286, 38: 288}.get(parsed.record_format_version)
+    if (values or metadata_size is None or parsed.count_record != 4
             or len(raw) != parsed.len_record + 74
-            or [(a.attribute_id, a.len_value) for a in fields] != [(1,286),(100,16),(101,2)]):
+            or [(a.attribute_id, a.len_value) for a in fields] != [(1,metadata_size),(100,16),(101,2)]):
         raise ValueError('Unsupported module profile value extent')
     start = 82 + sum(8 + a.len_value for a in fields)
     data = raw[start + 8:]

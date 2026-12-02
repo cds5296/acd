@@ -1781,7 +1781,7 @@ class ModuleBuilder(L5xElementBuilder):
         profile_problem = None
         chassis_profile = None
         chassis_layout = getattr(r, '_terminal_module_size', None) == 1504
-        if chassis_layout or (r.record_format_version == 166 and len(e1) == 946):
+        if chassis_layout or (r.record_format_version, len(e1)) in ((166, 946), (169, 950), (174, 1504)):
             from acd.l5x.module_profile import owned_profile
             try:
                 if chassis_layout:
