@@ -844,12 +844,14 @@ class Module(L5xElement):
                     f'{tag_stubs}'
                     f'</Connection>'
                 )
-            from acd.l5x.connection_fields import connections_xml as render_connections
+            from acd.l5x.connection_fields import connections_xml as render_connections, primary_sizes
             joined = (render_connections(self) if modern else ''.join(conn_parts)) + rack
             method = f' CommMethod="{self._comm_method}"' if self._comm_method is not None else ''
+            identity = (self.vendor, self.product_type, self.product_code, self.major, self.minor)
+            sizes = primary_sizes(identity, modern)
             connections_xml = f'<Connections>{joined}</Connections>' if joined else '<Connections/>'
             comm_xml = (
-                f'<Communications{method}>'
+                f'<Communications{method}{sizes}>'
                 f'{config}{connections_xml}'
                 f'</Communications>'
             )

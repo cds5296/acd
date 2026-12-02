@@ -100,6 +100,19 @@ def output_assemblies(identity, profile, metadata):
     }
 
 
+def primary_sizes(identity, connections):
+    # 1756-RM014, Communications: the primary sizes are byte counts.
+    if identity != (1, 0, 18, 1, 1) or len(connections) != 1:
+        return ''
+    attrs, _ = connections[0]
+    if attrs['Type'] != 'Output' or 'InputCxnPoint' not in attrs:
+        return ''
+    ins, outs = int(attrs['InputSize']), int(attrs['OutputSize'])
+    if ins > 500 or outs > 496:
+        return ''
+    return f' PrimCxnInputSize="{ins}" PrimCxnOutputSize="{outs}"'
+
+
 def module_connections(cursor, oid, name, symbols, *, identity=(), profile=None):
     connections, issues, tag_links = [], [], []
     rows = cursor.execute(
@@ -138,14 +151,14 @@ def module_connections(cursor, oid, name, symbols, *, identity=(), profile=None)
             if attrs['Type'] == 'StandardDataDriven':
                 attrs.update(assembly_fields(metadata))
                 for role, tag_id in tag_ids.items():
-                    rows = cursor.execute(
+                    endpoint_rows = cursor.execute(
                         "SELECT t.comp_name FROM comps t JOIN comps tc ON tc.object_id=t.parent_id "
                         "JOIN comps mc ON mc.parent_id=tc.parent_id JOIN comps m ON m.parent_id=mc.object_id "
                         "WHERE t.object_id=? AND m.object_id=? AND tc.comp_name='RxTagCollection' "
                         "AND mc.comp_name='RxMapDeviceCollection' AND t.record_type!=512 "
                         "AND tc.record_type!=512 AND mc.record_type!=512 AND m.record_type!=512",
                         (tag_id, oid)).fetchall()
-                    suffix = endpoint_suffix(rows[0][0], oid, role) if len(rows) == 1 else None
+                    suffix = endpoint_suffix(endpoint_rows[0][0], oid, role) if len(endpoint_rows) == 1 else None
                     if suffix is not None:
                         attrs[role + 'Suffix'] = suffix
             connections.append((sequence, attrs, tag_ids))
