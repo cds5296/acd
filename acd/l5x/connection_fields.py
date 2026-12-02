@@ -77,9 +77,20 @@ def ordered_connections(entries, owner, issues):
     return result
 
 
-def generic_output_assemblies(metadata):
-    """Configured assembly instances and byte counts on a revision-41 Output."""
-    if len(metadata) != 793 or struct.unpack_from('<H', metadata)[0] != 6:
+def output_assemblies(identity, profile, metadata):
+    """Configured points and byte sizes on supported revision-41 Output records."""
+    if (profile is None or profile.method != '536870913' or len(metadata) != 793
+            or struct.unpack_from('<H', metadata)[0] != 6):
+        return {}
+    generic = identity == (1, 0, 18, 1, 1)
+    # Rockwell 1734-UM016, tables 86 and 87: these ASCII profiles produce
+    # assembly 101 and consume assembly 102. Read both sizes from this connection.
+    serial = (identity[:2] == (1, 115) and identity[3] == 4
+              and profile.catalog_name in ('1734-232ASC', '1734-485ASC')
+              and any(port.kind == 'PointIO' for port in profile.ports.values())
+              and struct.unpack_from('<H', metadata, 6)[0] == 101
+              and struct.unpack_from('<H', metadata, 20)[0] == 102)
+    if not (generic or serial):
         return {}
     return {
         'InputCxnPoint': str(struct.unpack_from('<H', metadata, 6)[0]),
@@ -89,7 +100,7 @@ def generic_output_assemblies(metadata):
     }
 
 
-def module_connections(cursor, oid, name, symbols, *, generic_ethernet=False):
+def module_connections(cursor, oid, name, symbols, *, identity=(), profile=None):
     connections, issues, tag_links = [], [], []
     rows = cursor.execute(
         "SELECT c.object_id,c.comp_name,c.record,c.seq_number FROM comps p JOIN comps c ON c.parent_id=p.object_id "
@@ -116,8 +127,8 @@ def module_connections(cursor, oid, name, symbols, *, generic_ethernet=False):
                     raise ValueError('Invalid linked tag object ID')
                 tag_links.append((int.from_bytes(link, 'little'), oid, name, metadata))
                 continue
-            if generic_ethernet and len(rows) == 1:
-                attrs.update(generic_output_assemblies(metadata))
+            if identity and len(rows) == 1:
+                attrs.update(output_assemblies(identity, profile, metadata))
             tag_ids = {}
             for key, role in ((0x190, 'InputTag'), (0x191, 'OutputTag')):
                 if key in fields:

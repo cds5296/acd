@@ -24,7 +24,12 @@ def test_endpoint_suffix_is_from_the_linked_module_and_correct_direction():
 
 
 def test_generic_output_points_and_sizes_use_separate_fields():
-    from acd.l5x.connection_fields import generic_output_assemblies
+    from acd.l5x.connection_fields import output_assemblies
+    from acd.l5x.module_profile import ModuleProfile
+
+    profile = ModuleProfile({}, '536870913', '', False)
+    def generic_output_assemblies(data):
+        return output_assemblies((1, 0, 18, 1, 1), profile, data)
 
     record = bytearray(793)
     struct.pack_into('<H', record, 0, 6)
@@ -38,3 +43,21 @@ def test_generic_output_points_and_sizes_use_separate_fields():
     assert generic_output_assemblies(record[:-1]) == {}
     record[0] = 5
     assert generic_output_assemblies(record) == {}
+
+def test_named_point_ascii_profile_requires_consistent_directional_instances():
+    from acd.l5x.connection_fields import output_assemblies
+    from acd.l5x.module_profile import ModuleProfile, Port
+
+    data = bytearray(793)
+    for offset, value in ((0, 6), (6, 101), (20, 102)):
+        struct.pack_into('<H', data, offset, value)
+    struct.pack_into('<I', data, 12, 91)
+    struct.pack_into('<I', data, 26, 17)
+    ports = {1: Port('PointIO', '1', True, False, None)}
+    profile = ModuleProfile(ports, '536870913', '', False, catalog_name='1734-232ASC')
+    identity = (1, 115, 999, 4, 1)
+    assert output_assemblies(identity, profile, data)['InputSize'] == '91'
+    assert output_assemblies(identity, profile, data)['OutputSize'] == '17'
+    assert not output_assemblies(identity, ModuleProfile(ports, profile.method, '', False), data)
+    data[20] = 101
+    assert not output_assemblies(identity, profile, data)
