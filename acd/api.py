@@ -357,7 +357,8 @@ class ConvertAcdToL5x(Extract):
             except Exception:
                 output = raw_xml
         else:
-            output = raw_xml
-        with open(self.l5x_filename, "w", encoding="utf-8") as f:
+            from acd.l5x.xml_framing import studio_document
+            output = studio_document(raw_xml)
+        with open(self.l5x_filename, "w", encoding="utf-8-sig", newline="\r\n") as f:
             f.write(output)
         return result
