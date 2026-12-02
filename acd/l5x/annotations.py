@@ -1,7 +1,7 @@
 """Route ordinary tag annotations using source scope and member identities."""
 import re
 import struct
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 from loguru import logger
 
@@ -14,11 +14,12 @@ MEMBER = re.compile(r'!([0-9a-fA-F]{8})(?=[.\[]|$)')
 INVALID_XML = re.compile(r'[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]')
 
 
-def member_map(cur):
+def member_map(cur, layouts=None):
     result = {}
-    types = cur.execute("SELECT object_id,record FROM comps WHERE record_type!=512 AND parent_id IN "
+    types = cur.execute("SELECT object_id,record,comp_name FROM comps WHERE record_type!=512 AND parent_id IN "
                         "(SELECT object_id FROM comps WHERE comp_name='RxDataTypeCollection' AND record_type!=512)").fetchall()
-    for oid, raw in types:
+    type_counts = Counter(name.upper() for _, _, name in types if name)
+    for oid, raw, type_name in types:
         children = cur.execute(
             "SELECT m.comp_name,m.record FROM comps m JOIN comps c ON m.parent_id=c.object_id "
             "WHERE c.parent_id=? AND c.comp_name='RxTypeMemberCollection' AND c.record_type!=512 "
@@ -26,6 +27,17 @@ def member_map(cur):
         ).fetchall()
         if not children:
             continue
+        # An overlaid bit can be declared after a word it precedes in storage.
+        # Join the complete member set of one type before using its byte offsets.
+        name_key = (type_name or '').upper()
+        layout = (layouts or {}).get(name_key)
+        if layout and type_counts[name_key] == 1 and any(m.bit is not None for m in layout.members):
+            offsets = {m.name.upper(): m.offset for m in layout.members}
+            names = {name.upper() for name, _ in children}
+            if (len(offsets) == len(layout.members) == len(children) == len(names)
+                    and names == offsets.keys() and all(0 <= x < layout.size for x in offsets.values())):
+                # Stable sorting retains declaration order at shared byte offsets.
+                children.sort(key=lambda child: offsets[child[0].upper()])
         type_record = RxGeneric.from_bytes(bytes(raw))
         for index, (name, record) in enumerate(children):
             member = RxGeneric.from_bytes(bytes(record))
@@ -60,7 +72,10 @@ def sort_key(ref, resolved, mapping):
         else:
             parts.append((1, token))
     category = 1 if resolved.startswith('[') else (0 if resolved[1:].isdigit() else 2)
-    return category, parts
+    # When the numeric path ties, Studio emits a bit selector before an
+    # array element with the same index. Keep identical paths stable.
+    selectors = tuple(match[0] == '[' for match in re.finditer(r'[.\[](?=[0-9])', ref))
+    return category, parts, selectors
 
 
 def cdata(text):
@@ -97,7 +112,7 @@ def annotation_xml(tag):
     return description + comments_xml(tag) + units
 
 
-def materialize(controller, cur, property_rows=None):
+def materialize(controller, cur, property_rows=None, *, layouts=None):
     from acd.l5x.connection_fields import route_io_tags
     property_rows = property_rows or {}
     io_tags = route_io_tags(controller)
@@ -105,7 +120,7 @@ def materialize(controller, cur, property_rows=None):
     from acd.l5x.rack_annotations import route_rack_tags
     rack_tags = route_rack_tags(controller, cur)
     internal_ids = io_ids | {t._source_oid for t in rack_tags}
-    mapping = member_map(cur)
+    mapping = member_map(cur, layouts)
     problems = []
     controller._annotation_problems = problems
     by_parent = defaultdict(list)
@@ -113,7 +128,7 @@ def materialize(controller, cur, property_rows=None):
     rows = cur.execute(
         "SELECT rowid, seq_number, parent, member_ref, tag_reference, record_string, record_type "
         "FROM comments WHERE rung_content=0 AND record_string!='' AND (parent & 65535) IN (104,107,108) "
-        "AND record_type IN (1,2,3,4,5,6,7,8,9,10,11,13,14,15,16,17,19) ORDER BY seq_number,rowid"
+        "AND record_type IN (1,2,3,4,5,6,7,8,9,10,11,13,14,15,16,17,18,19,20,21,22,24,28,29) ORDER BY seq_number,rowid"
     ).fetchall()
     for row in rows:
         by_parent[row[2]].append(row)

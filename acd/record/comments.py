@@ -9,6 +9,11 @@ from acd.database.dbextract import DatRecord
 from acd.generated.comments.fafa_coments import FafaComents
 
 
+# These tag-owned records share the terminated operand/text envelope of the
+# existing member annotations. Their operand can traverse an indexed UDT.
+INDEXED_MEMBER_KINDS = (18, 20, 21, 22, 24, 28, 29)
+
+
 @dataclass
 class CommentsRecord:
     _cur: Cursor
@@ -23,6 +28,8 @@ class CommentsRecord:
     def member_property(record, entry):
         # A direct modern member annotation has a property selector before
         # its counted operand. The selector is independent of the text.
+        if entry[4] in INDEXED_MEMBER_KINDS:
+            return struct.unpack_from('<I', record.record.record_buffer, 26)[0]
         if (entry[4] == 11 and entry[5] & 0xffff == 0x6b
                 and re.fullmatch(r'\.![0-9A-Fa-f]{8}', entry[6])):
             raw = record.record.record_buffer
@@ -105,7 +112,8 @@ class CommentsRecord:
                 # record_buffer[2:4]).  Stored in member_ref for filtering.
                 _u1 = bytes(r.body.unknown_1)
                 _tag_routing_key = struct.unpack_from("<H", _u1, 2)[0] if len(_u1) >= 4 else 0
-            elif r.header.record_type in (5, 6, 7, 8, 9, 10, 11, 15, 16, 17, 19):
+            elif (r.header.record_type in (5, 6, 7, 8, 9, 10, 11, 15, 16, 17, 19)
+                    or (r.header.record_type in INDEXED_MEMBER_KINDS and r.header.parent & 0xffff == 0x6b)):
                 # Types 5-11, 15-17, 19: tag operand comment records.
                 # Binary layout (body = raw bytes after the 10-byte header):
                 #   [0:8]   8 bytes unknown (zeros)
