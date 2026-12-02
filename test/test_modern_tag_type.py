@@ -6,7 +6,7 @@ import pytest
 from acd.l5x.elements import TagBuilder
 from acd.record.attribute_bounds import attribute_layout
 from acd.record.rx import RxGeneric
-from test_rx import _database, _insert
+from .test_rx import _database, _insert
 
 
 def test_modern_tag_collection_type_uses_tag_layout():
