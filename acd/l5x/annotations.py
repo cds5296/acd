@@ -84,7 +84,21 @@ def comments_xml(tag):
     ) + '</Comments>'
 
 
+def annotation_xml(tag):
+    descriptions = {text.replace('\r\n', '\n') for ref, text in tag._comments if ref in ('', '.') and text}
+    description = ''
+    if len(descriptions) == 1:
+        description = '<Description>\n' + cdata(tag._sanitize_xml_text(descriptions.pop())) + '\n</Description>'
+    return description + comments_xml(tag)
+
+
 def materialize(controller, cur):
+    from acd.l5x.connection_fields import route_io_tags
+    io_tags = route_io_tags(controller)
+    io_ids = {t._source_oid for t in io_tags}
+    from acd.l5x.rack_annotations import route_rack_tags
+    rack_tags = route_rack_tags(controller, cur)
+    internal_ids = io_ids | {t._source_oid for t in rack_tags}
     mapping = member_map(cur)
     problems = []
     controller._annotation_problems = problems
@@ -99,10 +113,11 @@ def materialize(controller, cur):
         by_parent[row[2]].append(row)
 
     for owner in [controller, *controller.programs]:
-        for tag in owner.tags:
+        tags = [*owner.tags, *io_tags, *rack_tags] if owner is controller else owner.tags
+        for tag in tags:
             tag._comments = []
             tag._hex_member_map = mapping
-            if tag._l5x_exclude:
+            if tag._l5x_exclude and tag._source_oid not in internal_ids:
                 continue
             source = cur.execute('SELECT record, parent_id FROM comps WHERE object_id=? AND record_type!=512',
                                  (tag._source_oid,)).fetchone()
@@ -113,6 +128,11 @@ def materialize(controller, cur):
             except (EOFError, ValueError, struct.error) as exc:
                 problems.append(('unreadable tag', owner.name, tag.name, tag._source_oid, str(exc)))
                 continue
+            if owner is controller and tag._source_oid in io_ids:
+                from acd.l5x.connection_fields import io_access
+                tag._io_access = io_access(record)
+                if tag._io_access is None:
+                    problems.append(('unsupported I/O external access', owner.name, tag.name, tag._source_oid))
             parent = (record.comment_id << 16) | record.cip_type
             candidates = by_parent.get(parent, ())
             if record.cip_type == 0x68:

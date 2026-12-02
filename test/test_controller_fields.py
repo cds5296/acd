@@ -45,7 +45,7 @@ def test_controller_description_against_public_export(tmp_path, name):
     native = ET.parse(resources / (name + '.L5X')).find('Controller/Description')
     actual = ET.parse(result).find('Controller/Description')
     # Both public references place a newline outside each end of the CDATA.
-    assert native.text == '\n' + actual.text + '\n'
+    assert actual.text == native.text
 
 
 

@@ -15,14 +15,22 @@ def source_issues(cursor, controller):
     """Inspect only source objects already selected as exported ordinary tags."""
     from acd.record.rx import RxGeneric, LegacyRxGeneric
     issues = []
+    routes = {}
+    for module in getattr(controller, 'modules', []):
+        for tag_oid, module_oid, name, meta in getattr(module, '_linked_descriptors', []):
+            routes.setdefault(tag_oid, []).append((module_oid, name, meta))
     for owner in [controller] + list(controller.programs):
         for tag in owner.tags:
             oid = getattr(tag, '_source_oid', None)
             if oid is None or tag.tag_type == 'Alias' or getattr(tag, '_l5x_exclude', False):
                 continue
-            row = cursor.execute('SELECT record FROM comps WHERE object_id=?', (oid,)).fetchone()
-            if row is None:
+            rows = cursor.execute('SELECT record FROM comps WHERE object_id=? AND record_type!=512', (oid,)).fetchall()
+            if len(rows) != 1:
+                if rows:
+                    issues.append(dict(code='ambiguous-tag-metadata', object_id=oid,
+                                       owner=owner.name + '/' + tag.name, reason='Several live object records'))
                 continue
+            row = rows[0]
             try:
                 parsed = RxGeneric.from_bytes(row[0])
             except Exception as exc:
@@ -32,10 +40,23 @@ def source_issues(cursor, controller):
             if isinstance(parsed, LegacyRxGeneric) or parsed.cip_type != 0x6B:
                 continue
             attrs = {a.attribute_id: bytes(a.value) for a in parsed.extended_records}
-            if len(attrs.get(0x6B, b'')) == 4 and len(attrs.get(0x66, b'')) == 4:
+            if any(sum(a.attribute_id == key for a in parsed.extended_records) > 1 for key in (0x6b, 0x66)):
+                issues.append(dict(code='linked-tag-configuration', object_id=oid, owner=owner.name + '/' + tag.name,
+                                   reason='Duplicate link reference attributes'))
+                continue
+            from acd.l5x.connection_identity import terminal_reference
+            has_link = len(attrs.get(0x6b, b'')) == 4
+            if not has_link and getattr(parsed, 'record_format_version', None) == 63 and terminal_reference(row[0], parsed, parsed.extended_records) == 0x6b:
+                has_link = True
+            if has_link and len(attrs.get(0x66, b'')) == 4:
+                from acd.l5x.linked_tags import apply_descriptor
+                try:
+                    reason = apply_descriptor(tag, routes.get(oid, []), int.from_bytes(attrs[0x66], 'little'))
+                except (ValueError, struct.error) as exc:
+                    reason = str(exc)
                 issues.append(dict(code='linked-tag-configuration', object_id=oid,
                                    owner=owner.name + '/' + tag.name,
-                                   reason='Modern produced/consumed descriptor is not decoded'))
+                                   reason=reason))
     return issues
 
 
@@ -68,12 +89,19 @@ def assess(project):
                 problem = getattr(tag, '_value_problem', None)
                 if problem or not (getattr(tag, '_value_xml', '') or getattr(tag, '_source_value_xml', '')):
                     add('tag-value', owner.name + '/' + tag.name, problem or 'Source value is not decoded')
+            if getattr(tag, '_constant_issue', None):
+                add('tag-constant', owner.name + '/' + tag.name, tag._constant_issue)
     for entry in getattr(controller, '_annotation_problems', []):
         issues.append(dict(code='tag-annotation', owner=controller.name, reason=entry[0], source=entry[1:]))
     for aoi in controller.aois:
         issues.extend(getattr(aoi, '_unreadable_routines', []))
         issues.extend(getattr(aoi, '_declaration_issues', []))
-        add('aoi-configuration', aoi.name, 'AOI class, postscan and enable-in-false settings are not decoded')
+        pending = [] if getattr(aoi, 'cls', None) is not None else ['class']
+        for attr in ('execute_postscan', 'execute_enable_in_false'):
+            if getattr(aoi, attr, None) is None:
+                pending.append(attr)
+        if pending:
+            add('aoi-configuration', aoi.name, 'Unverified AOI settings: ' + ', '.join(pending))
     for entry in getattr(project, '_st_diagnostics', []):
         if 'reference_id' in entry:
             issues.append(dict(entry, code='st-reference'))
@@ -82,15 +110,19 @@ def assess(project):
                         if isinstance(entry, dict) and entry.get('code') == 'module-reference'}
     owners = [('Program', p) for p in controller.programs] + [('AOI', a) for a in controller.aois]
     for scope, owner in owners:
+        issues.extend(getattr(owner, '_documentation_issues', ()))
         for routine in owner.routines:
+            for issue in getattr(routine, '_documentation_issues', ()):
+                issues.append(dict(issue, owner=owner.name + '/' + routine.name))
             if routine.type not in ('RLL', 'ST'):
-                add('routine-body', owner.name + '/' + routine.name, 'Unsupported executable routine type ' + routine.type)
+                add('routine-body', owner.name + '/' + routine.name, getattr(routine, '_graph_issue', 'Unsupported executable routine type ' + routine.type))
             for number, text in enumerate(routine.rungs):
                 for token in re.findall(r'@([0-9A-Fa-f]+)@', text or ''):
                     oid = int(token, 16)
                     issues.append(dict(code='ladder-reference', scope=scope, owner=owner.name,
                                        routine=routine.name, rung_number=number, reference_id=oid,
                                        reason=reference_errors.get(oid, 'Unresolved object reference')))
+    issues.extend(getattr(controller, '_visibility_issues', ()))
     issues.extend(getattr(controller, '_task_issues', []))
     issues.extend(getattr(controller, '_module_issues', []))
     for module in controller.modules:
@@ -98,6 +130,11 @@ def assess(project):
             add('module-inhibition', module.name, 'Unsupported module inhibition layout')
         if hasattr(module, '_build_ports_xml'):
             module._build_ports_xml()  # Discover missing configured sizes before writing.
+        if getattr(module, '_profile_problem', None):
+            add('module-profile', module.name, module._profile_problem)
+        if getattr(getattr(module, '_physical_profile', None), 'bounded_prefix', False):
+            add('module-profile-boundary', module.name,
+                'Complete child elements recovered; enclosing XML delimiter is outside the supplied value')
         if module.catalog_number.startswith('CIP-') or not module.catalog_number:
             add('catalog', module.name, 'Module catalog identity is unresolved')
         if not getattr(module, '_ekey_state', None):
@@ -111,6 +148,8 @@ def assess(project):
             problem = getattr(module, attr, None)
             if problem:
                 add('module-safety-network', module.name, problem)
+        issues.extend(getattr(module, '_connection_issues', ()))
+        issues.extend(getattr(module, '_rack_issues', ()))
         if getattr(module, '_connections', []):
             add('module-configuration', module.name, 'Connection and I/O configuration are not fully decoded')
     for reason in getattr(controller, '_skipped_tags', []):

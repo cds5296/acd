@@ -37,4 +37,7 @@ def read_module_descriptor(raw):
     minimum = {166: 946, 173: 1504}.get(parsed.record_format_version, 0x30)
     if len(metadata) < minimum or len(metadata) < getattr(descriptor, 'len_value', len(metadata)):
         raise ModuleDescriptorError('Truncated module descriptor')
+    if parsed.record_format_version == 166 and len(metadata) == 946:
+        from acd.l5x.connection_identity import terminal_reference
+        parsed._terminal_config_reference = terminal_reference(raw, parsed, attrs) == 0x13e
     return parsed, metadata
