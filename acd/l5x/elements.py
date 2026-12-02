@@ -17,6 +17,8 @@ from acd.l5x.conversion_notes import ConversionNotes
 from acd.l5x.module_descriptor import ModuleDescriptorError, read_module_descriptor
 from loguru import logger as log
 
+from loguru import logger as log
+
 from acd.l5x.catalog_numbers import CATALOG_NUMBERS, catalog_number_for_identity
 from acd.l5x.port_structures import PORT_STRUCTURES
 from acd.record.rx import LegacyRxGeneric, RxGeneric
@@ -25,6 +27,13 @@ from acd.record.rx import LegacyRxGeneric, RxGeneric
 # Characters that are illegal in XML 1.0: everything outside
 # #x9 | #xA | #xD | #x20-#xD7FF | #xE000-#xFFFD | #x10000-#x10FFFF.
 _XML_ILLEGAL_RE = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+
+
+def _cdata_content(text):
+    text = text.replace('\r\n', '\n')
+    if _XML_ILLEGAL_RE.search(text) or any(0xD800 <= ord(c) <= 0xDFFF for c in text):
+        raise ValueError('Text contains a character that XML cannot represent')
+    return text.replace(']]>', ']]]]><![CDATA[>').replace('\r', ']]>&#13;<![CDATA[')
 
 
 def _escape_xml_attr(value: object) -> str:
@@ -38,7 +47,12 @@ def _escape_xml_attr(value: object) -> str:
     attribute value, producing non-well-formed L5X that breaks downstream XML
     parsers.
     """
-    text = _XML_ILLEGAL_RE.sub("", str(value))
+    text = str(value)
+    if _XML_ILLEGAL_RE.search(text) or any(0xD800 <= ord(c) <= 0xDFFF for c in text):
+        import warnings
+        warnings.warn('Unrepresentable XML attribute characters were omitted; export requires review', RuntimeWarning)
+    text = _XML_ILLEGAL_RE.sub('', text)
+    text = ''.join(c for c in text if not 0xD800 <= ord(c) <= 0xDFFF)
     text = html.escape(text, quote=True)
     return text.replace("\t", "&#x9;").replace("\r", "&#xD;").replace("\n", "&#xA;")
 
@@ -149,6 +163,49 @@ _LIST_SECTION_NAMES = {
 }
 
 
+def ordered_aoi_definitions(items):
+    """Visit declared instruction types before the AOI that instantiates them."""
+    if not all(item.name.isascii() for item in items):
+        return items
+    by_name = {item.name.upper(): item for item in items}
+    if len(by_name) != len(items):
+        raise ValueError('Duplicate AOI name in definition order')
+    dependencies = {}
+    for name, item in by_name.items():
+        if item.parameters is None or item.local_tags is None:
+            raise ValueError(f"Cannot establish definition order: declarations unreadable for {item.name}")
+        declarations = [*item.parameters, *item.local_tags]
+        types = {(getattr(decl, 'data_type', None) or '').upper() for decl in declarations}
+        dependencies[name] = sorted(types.intersection(by_name))
+    result, active, emitted = [], set(), set()
+    for name in sorted(by_name):
+        stack = [(name, False)]
+        while stack:
+            current, closing = stack.pop()
+            if current in emitted:
+                continue
+            if closing:
+                active.remove(current)
+                emitted.add(current)
+                result.append(by_name[current])
+            else:
+                if current in active:
+                    raise ValueError('Cyclic AOI declaration at ' + by_name[current].name)
+                active.add(current)
+                stack.append((current, True))
+                stack.extend((dep, False) for dep in reversed(dependencies[current]))
+    return result
+
+
+def _declarations_for_export(section, items):
+    if section in ("tags", "routines", "data_types", "tasks") and all(
+        isinstance(getattr(item, "name", None), str) and item.name.isascii()
+        for item in items
+    ):
+        return sorted(items, key=lambda item: item.name.upper())
+    return items
+
+
 @dataclass
 class L5xElement:
     _name: str
@@ -170,7 +227,7 @@ class L5xElement:
                     if attribute in _LIST_SECTION_NAMES:
                         section_name = _LIST_SECTION_NAMES[attribute]
                         new_child_list: List[str] = []
-                        for element in attribute_value:
+                        for element in _declarations_for_export(attribute, attribute_value):
                             if isinstance(element, L5xElement):
                                 if getattr(element, "_l5x_exclude", False):
                                     continue
@@ -213,7 +270,7 @@ class Member(L5xElement):
         base = super().to_xml()
         if not self._description:
             return base
-        desc_xml = f'<Description>\n<![CDATA[{self._description}]]>\n</Description>'
+        desc_xml = f'<Description>\n<![CDATA[{_cdata_content(self._description)}]]>\n</Description>'
         idx = base.index(">")
         return base[:idx + 1] + desc_xml + base[idx + 1:]
 
@@ -238,7 +295,7 @@ class DataType(L5xElement):
         base = super().to_xml()
         if not self._description:
             return base
-        desc_xml = f'<Description>\n<![CDATA[{self._description}]]>\n</Description>'
+        desc_xml = f'<Description>\n<![CDATA[{_cdata_content(self._description)}]]>\n</Description>'
         idx = base.index(">")
         return base[:idx + 1] + desc_xml + base[idx + 1:]
 
@@ -569,7 +626,8 @@ class Tag(L5xElement):
             not self.name
             or not (self.name[0].isalpha() or self.name[0] == "_")
             or ":" in self.name
-            or self.name.startswith("__l0")
+            or getattr(self, "_indexed_editor_storage", False)
+            or (self.name.startswith("__l0") and not getattr(self, "_indexed_program_name", False))
             or self.name.startswith("__CLONE")
             or self.name.startswith("__SL")
         )
@@ -609,17 +667,9 @@ class Tag(L5xElement):
         if not desc_xml and not data_xml:
             return base
 
-        # Insert Description (if any) then Data (if any) immediately after the opening tag.
-        opening_end = base.index(">") + 1
-        if desc_xml:
-            base = base[:opening_end] + desc_xml + base[opening_end:]
-
-        insert_at = opening_end + len(desc_xml)
-        for child_name in ("ProduceInfo", "ConsumeInfo"):
-            child_end = base.find(f"</{child_name}>", insert_at)
-            if child_end >= 0:
-                insert_at = child_end + len(child_name) + 3
-        return base[:insert_at] + data_xml + base[insert_at:]
+        # Studio emits linking information before annotations and value data.
+        end = base.rindex("</")
+        return base[:end] + desc_xml + data_xml + base[end:]
 
 
 @dataclass
@@ -649,9 +699,12 @@ class LocalTag(L5xElement):
 
     def to_xml(self) -> str:
         base = super().to_xml()
+        if getattr(self, '_default_xml', ''):
+            body, end = base.rsplit('</', 1)
+            base = body + self._default_xml + '</' + end
         if not self._description:
             return base
-        desc_xml = f'<Description>\n<![CDATA[{self._description}]]>\n</Description>'
+        desc_xml = f'<Description>\n<![CDATA[{_cdata_content(self._description)}]]>\n</Description>'
         idx = base.index(">")
         return base[:idx + 1] + desc_xml + base[idx + 1:]
 
@@ -685,9 +738,12 @@ class Parameter(L5xElement):
 
     def to_xml(self) -> str:
         base = super().to_xml()
+        if getattr(self, '_default_xml', ''):
+            body, end = base.rsplit('</', 1)
+            base = body + self._default_xml + '</' + end
         if not self._description:
             return base
-        desc_xml = f'<Description>\n<![CDATA[{self._description}]]>\n</Description>'
+        desc_xml = f'<Description>\n<![CDATA[{_cdata_content(self._description)}]]>\n</Description>'
         idx = base.index(">")
         return base[:idx + 1] + desc_xml + base[idx + 1:]
 
@@ -747,14 +803,18 @@ class Module(L5xElement):
         # Optional <Description>
         desc_xml = ""
         if self._description:
-            desc_xml = f'<Description>\n<![CDATA[{self._description}]]>\n</Description>'
+            desc_xml = f'<Description>\n<![CDATA[{_cdata_content(self._description)}]]>\n</Description>'
 
         ekey = f'<EKey State="{self._ekey_state}"/>' if self._ekey_state else ""
         ports = self._build_ports_xml()
 
         # <Communications> section — only emitted when a CommMethod is known.
         comm_xml = ""
-        if self._comm_method is not None:
+        modern = getattr(self, '_source_connections', ())
+        config = getattr(self, '_config_xml', '') + getattr(self, '_script_xml', '')
+        from acd.l5x.rack_annotations import rack_xml
+        rack = rack_xml(getattr(self, '_rack_tags', {}))
+        if self._comm_method is not None or modern or config or rack:
             conn_parts: List[str] = []
             for (conn_name, rpi_str, conn_type) in self._connections:
                 # The current modern builder supplies a sentinel, not a source RPI.
@@ -784,11 +844,13 @@ class Module(L5xElement):
                     f'{tag_stubs}'
                     f'</Connection>'
                 )
-            joined = "".join(conn_parts)
+            from acd.l5x.connection_fields import connections_xml as render_connections
+            joined = (render_connections(self) if modern else ''.join(conn_parts)) + rack
+            method = f' CommMethod="{self._comm_method}"' if self._comm_method is not None else ''
             connections_xml = f'<Connections>{joined}</Connections>' if joined else '<Connections/>'
             comm_xml = (
-                f'<Communications CommMethod="{self._comm_method}">'
-                f'{connections_xml}'
+                f'<Communications{method}>'
+                f'{config}{connections_xml}'
                 f'</Communications>'
             )
 
@@ -822,6 +884,10 @@ class Module(L5xElement):
         key = (self.vendor, self.product_type, self.product_code)
         self._missing_slot_ports = []
         port_defs = PORT_STRUCTURES.get(key)
+        from acd.l5x.module_profile import physical_xml
+        source = physical_xml(self, port_defs)
+        if source is not None:
+            return source
         if port_defs is None:
             return '<Ports/>'
 
@@ -849,6 +915,9 @@ class Module(L5xElement):
                 slot = self._slot
                 if upstream_str == "false" and self._backplane_slot not in (None, 0xffff):
                     slot = self._backplane_slot
+                quick_slot = getattr(self, '_controller_slot', None)
+                if is_root and pd.port_type == 'ICP' and quick_slot is not None:
+                    slot = quick_slot if slot in (None, 0xffffffff, quick_slot) else None
                 if slot in (None, 0xffffffff):
                     self._missing_slot_ports.append(pd.port_id)
                     addr_attr = ""
@@ -923,6 +992,12 @@ class Routine(L5xElement):
     _st_lines: List[Tuple[int, str]] = field(default_factory=list)
 
     def to_xml(self) -> str:
+        from acd.l5x.annotations import cdata
+        description = getattr(self, '_description', None)
+        docs = '<Description>' + cdata(description) + '</Description>' if description else ''
+        if self.type in ("FBD", "SFC") and getattr(self, "_graph_xml", None):
+            return (f'<Routine Name="{_escape_xml_attr(self.name)}" Type="{self.type}">{docs}\n'
+                    f'{self._graph_xml}\n</Routine>')
         if self.type == "ST":
             lines = []
             for number, text in self._st_lines:
@@ -932,7 +1007,7 @@ class Routine(L5xElement):
                 text = text.replace("]]>", "]]]]><![CDATA[>")
                 text = text.replace("\r", "]]>&#xD;<![CDATA[")
                 lines.append(f'<Line Number="{number}"><![CDATA[{text}]]></Line>')
-            return (f'<Routine Name="{_escape_xml_attr(self.name)}" Type="ST">'
+            return (f'<Routine Name="{_escape_xml_attr(self.name)}" Type="ST">{docs}'
                     f'<STContent>{"".join(lines)}</STContent></Routine>')
         rll_content = ""
         if self.type == "RLL" and self.rungs:
@@ -954,7 +1029,7 @@ class Routine(L5xElement):
                 )
             if rung_xmls:
                 rll_content = f'<RLLContent>{"".join(rung_xmls)}</RLLContent>'
-        return f'<Routine Name="{_escape_xml_attr(self.name)}" Type="{self.type}">{rll_content}</Routine>'
+        return f'<Routine Name="{_escape_xml_attr(self.name)}" Type="{self.type}">{docs}{rll_content}</Routine>'
 
 
 @dataclass
@@ -987,13 +1062,10 @@ class AOI(L5xElement):
     def to_xml(self) -> str:
         base = super().to_xml()
         idx = base.index(">")
-        inject = ""
-        if self._description:
-            # A CDATA section cannot contain "]]>", so split it across two.
-            description = self._description.replace("]]>", "]]]]><![CDATA[>")
-            inject += f'<Description>\n<![CDATA[{description}]]>\n</Description>'
-        if self._revision_note:
-            inject += f'<RevisionNote>\n<![CDATA[{self._revision_note}]]>\n</RevisionNote>'
+        from acd.l5x.annotations import cdata
+        notes = [('Description', self._description), ('RevisionNote', self._revision_note),
+                 ('AdditionalHelpText', getattr(self, '_additional_help', None))]
+        inject = ''.join(f'<{name}>\n{cdata(text)}\n</{name}>' for name, text in notes if text)
         return base[:idx + 1] + inject + base[idx + 1:]
 
 
@@ -1009,6 +1081,15 @@ class Program(L5xElement):
     tags: List[Tag]        # Tags section before Routines (matches L5X export order)
     routines: List[Routine]
     cls: Union[str, None] = None
+
+    def to_xml(self) -> str:
+        base = super().to_xml()
+        doc = getattr(self, '_description', None)
+        if not doc:
+            return base
+        from acd.l5x.annotations import cdata
+        i = base.index('>') + 1
+        return base[:i] + '<Description>' + cdata(doc) + '</Description>' + base[i:]
 
 
 @dataclass
@@ -1066,8 +1147,8 @@ class Controller(L5xElement):
     download_project_documentation_and_extended_properties: str
     download_project_custom_properties: str
     report_minor_overflow: str
-    auto_diags_enabled: str
-    web_server_enabled: str
+    auto_diags_enabled: Union[str, None]
+    web_server_enabled: Union[str, None]
     data_types: List[DataType]
     modules: List[Module]
     tags: List[Tag]
@@ -1106,13 +1187,16 @@ class Controller(L5xElement):
         idx = base.index(">")
         open_tag = base[: idx + 1]
 
+        security_code = ' Code="0"' if getattr(self, '_security_code', None) == '0' else ''
+        mask = getattr(self, '_security_mask', None)
+        change_mask = f' ChangesToDetect="{mask}"' if mask is not None else ''
         redundancy_enabled_str = "true" if self._redundancy_enabled else "false"
         # When present, Description precedes the controller configuration.
         parts = [
             open_tag,
             getattr(self, "_description_xml", "<Description></Description>"),
             f'<RedundancyInfo Enabled="{redundancy_enabled_str}"/>',
-            '<Security/>',
+            f'<Security{security_code}{change_mask}/>',
             getattr(self, '_safety_map_xml', '<SafetyInfo/>'),
             self._section_xml("data_types", "DataTypes"),
             self._section_xml("modules", "Modules"),
@@ -1142,6 +1226,8 @@ class Controller(L5xElement):
         Emit that descriptor when the root CPU has an Ethernet port; otherwise an
         empty <EthernetPorts/> (a CPU without integrated Ethernet, e.g. L74, has none).
         """
+        if getattr(self, '_omit_embedded_ethernet', False):
+            return ''
         for mod in self.modules:
             if mod.major_fault != "true":
                 continue  # not the root CPU
@@ -1168,7 +1254,7 @@ class Controller(L5xElement):
         items = getattr(self, field_name, None) or []
         if not items:
             return f"<{tag_name}/>"
-        inner = "".join(item.to_xml() for item in items)
+        inner = "".join(item.to_xml() for item in _declarations_for_export(field_name, items))
         return f"<{tag_name}>{inner}</{tag_name}>"
 
 
@@ -1491,6 +1577,9 @@ class ModuleBuilder(L5xElementBuilder):
     _modid_to_name: Dict[int, str] = field(default_factory=dict)
     # Optional richer CIP-identity -> catalog-number table (None -> built-in only).
     _catalog_table: Union[Dict[Tuple[int, int, int], str], None] = None
+    _profile_records: dict = field(default_factory=dict)
+    _connection_symbols: dict = field(default_factory=dict)
+    _config_symbols: dict = field(default_factory=dict)
 
     def _ip_from_data_collection(self, icp_slot: int) -> str:
         """Look up the Ethernet IP for a local backplane module via RxDataCollection.
@@ -1677,7 +1766,19 @@ class ModuleBuilder(L5xElementBuilder):
             ip_len = struct.unpack("<H", e1[0x30:0x32])[0]
             if ip_len:
                 ip_address = e1[0x32:0x32 + ip_len].rstrip(b"\x00").decode("ascii", errors="replace")
-        if not ip_address and slot:
+        profile = None
+        profile_problem = None
+        if r.record_format_version == 166 and len(e1) == 946:
+            from acd.l5x.module_profile import owned_profile
+            try:
+                profile = owned_profile(self._profile_records, e1)
+            except (ValueError, KeyError, EOFError, struct.error) as exc:
+                profile_problem = str(exc)
+        if not ip_address and profile is not None:
+            addresses = {p.address for p in profile.ports.values() if p.kind == 'EN' and p.address}
+            if len(addresses) == 1:
+                ip_address = addresses.pop()
+        elif not ip_address and slot:
             ip_address = self._ip_from_data_collection(slot)
 
         # For modules that own a remote backplane (e.g. remote chassis EN2T), the Output
@@ -1724,7 +1825,9 @@ class ModuleBuilder(L5xElementBuilder):
         comm_method: Union[str, None] = None
         connections: List[Tuple[str, str, str]] = []
         extended_properties = ""
-        if slot or ip_address:
+        if profile is not None:
+            comm_method, extended_properties = profile.method, profile.properties
+        elif slot or ip_address:
             comm_method, extended_properties = self._comms_from_data_collection(
                 slot, ip_address
             )
@@ -1784,6 +1887,29 @@ class ModuleBuilder(L5xElementBuilder):
             )
         except ValueError as exc:
             module._safety_network_problem = str(exc)
+        if r.record_format_version == 166 and len(e1) == 946:
+            from acd.l5x.connection_fields import module_connections
+            module._source_connections, module._connection_issues, module._linked_descriptors = module_connections(
+                self._cur, self._object_id, name, self._connection_symbols)
+            module._config_reference = [bytes(a.value) for a in r.extended_records if a.attribute_id == 0x13e]
+            if not module._config_reference and getattr(r, '_terminal_config_reference', False):
+                address = struct.unpack_from('<I', e1, 32)[0]
+                target = self._config_symbols.get(address)
+                if target is None:
+                    module._connection_issues.append(dict(code='module-config', owner=name,
+                        reason='No unique controller-scoped storage for the configuration address'))
+                else:
+                    module._config_reference = [struct.pack('<I', target)]
+            from acd.l5x.module_config import config_script
+            try:
+                module._script_xml = config_script(e1, self._profile_records)
+            except (ValueError, EOFError, struct.error) as error:
+                module._connection_issues.append(dict(code='module-config-script', owner=name, reason=str(error)))
+        module._record_oid = self._object_id
+        module._physical_profile = profile
+        module._profile_problem = profile_problem
+        if profile is not None:
+            module._owned_profile_ports = {i: (p.kind, p.address, p.size) for i,p in profile.ports.items()}
         return module
 
 
@@ -2035,7 +2161,7 @@ class TagBuilder(L5xElementBuilder):
 
     def _build_tag(self) -> Tag:
         self._cur.execute(
-            "SELECT comp_name, object_id, parent_id, record FROM comps WHERE object_id="
+            "SELECT comp_name, object_id, parent_id, record, record_type FROM comps WHERE object_id="
             + str(self._object_id)
         )
         results = self._cur.fetchall()
@@ -2204,7 +2330,20 @@ class TagBuilder(L5xElementBuilder):
             data_type_results = self._cur.fetchall()
             data_type = data_type_results[0][0] if data_type_results else ""
 
-        radix = radix_enum(raw_radix)
+        from acd.l5x.ordinary_constant import ordinary_constant
+        try:
+            # A backing record may name a different logical declaration. Its
+            # flags must not be attached to that declaration by name alone.
+            declared = (ordinary_constant(r, raw_rec, results[0][4], data_type)
+                        if name == results[0][0] else None)
+            constant_issue = None
+        except ValueError as exc:
+            constant = declared = None
+            constant_issue = str(exc)
+        if declared is not None:
+            constant = declared
+
+        radix = radix_enum(raw_radix) if raw_radix else None
         dim_parts = []
         if r.main_record.dimension_1 != 0:
             dim_parts.append(str(r.main_record.dimension_1))
@@ -2212,8 +2351,8 @@ class TagBuilder(L5xElementBuilder):
             dim_parts.append(str(r.main_record.dimension_2))
         if r.main_record.dimension_3 != 0:
             dim_parts.append(str(r.main_record.dimension_3))
-        dimensions = ",".join(dim_parts) if dim_parts else None
-        return Tag(
+        dimensions = " ".join(dim_parts) if dim_parts else None
+        tag = Tag(
             name,
             name,
             "Base",
@@ -2225,6 +2364,29 @@ class TagBuilder(L5xElementBuilder):
             r.main_record.data_table_instance,
             comment_results,
         )
+        fields = [a for a in r.extended_records if a.attribute_id == 1]
+        tag._modern_program_descriptor = (
+            r.cip_type == 0x68 and r.record_format_version == 63 and name == results[0][0]
+            and len(fields) == 1 and len(fields[0].value) == 590)
+        tag._verified_controller_class_layout = (
+            r.cip_type == 0x6B and r.record_format_version == 63
+            and name == results[0][0] and len(fields) == 1 and len(fields[0].value) == 590
+        )
+        if len(fields) == 1 and len(fields[0].value) == 590 and r.record_format_version == 63:
+            metadata = fields[0].value
+            if r.cip_type == 0x68:
+                if (metadata[526] in (6, 10, 22) and r.count_record == 3 and tag.tag_type == 'Base'):
+                    tag._program_usage = {6: 'Input', 10: 'Output', 22: 'Public'}[metadata[526]]
+                    tag._program_source_name = results[0][0]
+                    tag._program_ioi = '@104 %d %d %d 0 0@' % struct.unpack_from('<HHH', raw_rec, 12)
+                    tag._program_constant = {0: 'false', 1: 'true'}.get(metadata[543])
+                    if name == results[0][0] and results[0][4] in (256, 257):
+                        tag.usage = tag._program_usage
+            elif (r.cip_type == 0x6b and name == results[0][0] and results[0][4] in (256, 257)
+                  and r.count_record == 4 and [a.attribute_id for a in r.extended_records[:3]] == [1, 0x82, 0x66]):
+                tag._producer_constant = {0: 'false', 1: 'true'}.get(metadata[543])
+        tag._constant_issue = constant_issue
+        return tag
 
 
 def _aoi_tag_usage_flags(ext01: bytes) -> int:
@@ -2561,7 +2723,13 @@ class RoutineBuilder(L5xElementBuilder):
         if routine_type == "TypeLess" and rungs:
             routine_type = "RLL"
 
-        return Routine(name, name, routine_type, rungs, rung_ids, rung_comments, _object_id=self._object_id)
+        routine = Routine(name, name, routine_type, rungs, rung_ids, rung_comments, _object_id=self._object_id)
+        from acd.l5x.owner_docs import read_notes
+        notes, routine._documentation_issues = read_notes(
+            self._cur, (r.comment_id << 16) | r.cip_type, name, {'Description'},
+            member_ref=(routine_key << 16) | 0x6D)
+        routine._description = notes.get('Description')
+        return routine
 
 
 def _parse_fffeff(data: bytes, offset: int):
@@ -2765,7 +2933,7 @@ class AoiBuilder(L5xElementBuilder):
             meta = {"created_by": "", "created_date": "", "edited_by": "", "edited_date": "",
                     "software_revision": "", "revision_extension": None}
 
-        from acd.l5x.aoi_contract import execution_word
+        from acd.l5x.aoi_contract import absent_scan_modes, execution_word
         parameters: List[Parameter] = []
         local_tags: List[LocalTag] = []
 
@@ -2815,41 +2983,29 @@ class AoiBuilder(L5xElementBuilder):
         routines, unreadable_routines = self._routines(name)
 
         # --- Description + RevisionNote ---
-        aoi_description: Union[str, None] = None
-        revision_note = ""
+        from acd.l5x.owner_docs import read_notes
+        notes = {}
         if _r_aoi is not None:
-            aoi_comment_parent = (_r_aoi.comment_id * 0x10000) + _r_aoi.cip_type
-            self._cur.execute(
-                "SELECT record_string FROM comments WHERE parent=? AND member_ref=0 LIMIT 1",
-                (aoi_comment_parent,),
-            )
-            desc_row = self._cur.fetchone()
-            if desc_row and desc_row[0]:
-                aoi_description = desc_row[0]
-            try:
-                self._cur.execute(
-                    "SELECT record_string FROM comments WHERE parent=? AND tag_reference='__REVISION_NOTE__' LIMIT 1",
-                    (aoi_comment_parent,),
-                )
-                rn_row = self._cur.fetchone()
-                if rn_row:
-                    revision_note = rn_row[0] or ""
-            except Exception:
-                pass
+            parent = (_r_aoi.comment_id << 16) | _r_aoi.cip_type
+            notes, issues = read_notes(self._cur, parent, name,
+                                       ('Description', 'RevisionNote', 'AdditionalHelpText'))
+            declaration_issues.extend(issues)
 
+        postscan, enable_false = absent_scan_modes(self._cur, self._object_id, _r_aoi)
         aoi = AOI(
             name, name, revision,
             meta["revision_extension"],
             vendor,
-            execution_word(exts, 0x194), None, None,
+            execution_word(exts, 0x194), postscan, enable_false,
             meta["created_date"], meta["created_by"],
             meta["edited_date"], meta["edited_by"],
             meta["software_revision"],
             parameters, local_tags, routines,
-            aoi_description,
-            revision_note,
+            notes.get('Description'),
+            notes.get('RevisionNote', ''),
             unreadable_routines,
         )
+        aoi._additional_help = notes.get('AdditionalHelpText')
         aoi._declaration_issues = declaration_issues
         return aoi
 
@@ -2872,11 +3028,16 @@ class ProgramBuilder(L5xElementBuilder):
 
         name, record_type, record = row
         prog_record = bytes(record)
-        r = RxGeneric.from_bytes(prog_record)
+        reason = None
+        try:
+            r = RxGeneric.from_bytes(prog_record)
+        except (EOFError, ValueError, struct.error) as exc:
+            reason = f"Unreadable program descriptor: {exc}"
+            r = None
 
         # --- MainRoutineName and FaultRoutineName from extended records ---
         # ext[0x12D] = MainRoutine object_id, ext[0x066] = FaultRoutine object_id
-        exts: Dict[int, bytes] = {e.attribute_id: bytes(e.value) for e in r.extended_records}
+        exts: Dict[int, bytes] = {e.attribute_id: bytes(e.value) for e in getattr(r, 'extended_records', ())}
         main_routine_name: Union[str, None] = None
         fault_routine_name: Union[str, None] = None
         if 0x12D in exts and len(exts[0x12D]) >= 4:
@@ -2934,17 +3095,12 @@ class ProgramBuilder(L5xElementBuilder):
         tags: List[Tag] = []
         for result in results:
             tag = TagBuilder(self._cur, result[1]).build()
+            tag._program_record_type = result[3]
             tag._data_types_map = self._data_types_map
             tags.append(tag)
         from acd.l5x.declarations import unique_tags
         tags = unique_tags(tags)
 
-
-        self._cur.execute(
-            "SELECT tag_reference, record_string FROM comments WHERE parent="
-            + str((r.comment_id * 0x10000) + r.cip_type)
-        )
-        comment_results = self._cur.fetchall()
 
         # SynchronizeRedundancyDataAfterExecution: present only for redundant controllers.
         # The binary does not expose a per-program flag for this attribute — it is implicit
@@ -2955,6 +3111,14 @@ class ProgramBuilder(L5xElementBuilder):
                        disabled, sync_redundancy, "false", tags, routines)
         from acd.l5x.execution_class import source_class
         program.cls = source_class(getattr(r, 'record_format_version', None), ext01, 'program')
+        if reason is not None:
+            program.test_edits = program.disabled = program.use_as_folder = None
+            program._descriptor_problem = reason
+        else:
+            from acd.l5x.owner_docs import read_notes
+            notes, program._documentation_issues = read_notes(
+                self._cur, (r.comment_id << 16) | r.cip_type, name, {'Description'})
+            program._description = notes.get('Description')
         return program
 
 
@@ -2978,6 +3142,36 @@ def _program_schedule_id(record: bytes) -> int:
     return parsed.comment_id
 
 
+def _task_settings_attribute(record: bytes) -> Union[bytes, None]:
+    """Value of attribute 0x01 of a current-layout task record, or None.
+
+    Attributes follow the 82-byte header as (u32 id, u32 length, value). The
+    record can lack the last four bytes of its final attribute (they lie past
+    the stored length); the task settings sit well before them, so a final
+    value up to four bytes short is returned as far as it goes.
+    """
+    if len(record) < 82:
+        return None
+    stored_length, count = struct.unpack_from("<II", record, 74)
+    if stored_length not in (len(record) - 74, len(record) - 78):
+        return None
+    settings = None
+    pos = 82
+    for index in range(count):
+        if pos + 8 > len(record):
+            return None
+        attribute_id, length = struct.unpack_from("<II", record, pos)
+        end = pos + 8 + length
+        if end > len(record) and (index != count - 1 or end - len(record) > 4):
+            return None
+        if attribute_id == 0x01:
+            if settings is not None:
+                raise ValueError("Duplicate task settings attributes")
+            settings = bytes(record[pos + 8 : end])
+        pos = end
+    return settings
+
+
 @dataclass
 class TaskBuilder(L5xElementBuilder):
     def build(self, comment_id_to_program: Dict[int, str]) -> Task:
@@ -2987,16 +3181,21 @@ class TaskBuilder(L5xElementBuilder):
         row = self._cur.fetchone()
         name, record = row[0], row[1]
 
-        # All task config fields live within ext[0x01], accessed via absolute BLOB offsets.
-        # These offsets were reverse-engineered from CIPDemo_RevEng.ACD.
-        if len(record) > 0x112E:
-            task_data = record
-            rate_offset = 0x106C
-            type_offset = 0x10F6
-            priority_offset = 0x10F8
-            watchdog_offset = 0x110A
-            disable_update = record[0x112E]
-            program_offset = 0x5A
+        # All task config fields live within ext[0x01]; offsets below are
+        # relative to that attribute's value (reverse-engineered from
+        # CIPDemo_RevEng.ACD, where it starts at record offset 0x5A). Other
+        # attributes may precede it, so it is located by id, not position.
+        task_attribute = _task_settings_attribute(record) if len(record) > 0x112E else None
+        if task_attribute is not None and len(task_attribute) > 0x10D4:
+            task_data = task_attribute
+            rate_offset = 0x1012
+            type_offset = 0x109C
+            priority_offset = 0x109E
+            watchdog_offset = 0x10B0
+            disable_update = task_attribute[0x10D4]
+            program_offset = 0
+        elif len(record) > 0x112E:
+            raise ValueError("Task settings lack a bounded descriptor")
         else:
             parsed = RxGeneric.from_bytes(record)
             attributes = {
@@ -3018,23 +3217,47 @@ class TaskBuilder(L5xElementBuilder):
         priority = struct.unpack_from("<H", task_data, priority_offset)[0]
         watchdog_us = struct.unpack_from("<I", task_data, watchdog_offset)[0]
 
-        task_type = _TASK_TYPE_MAP.get(type_val, "PERIODIC")
+        task_type = _TASK_TYPE_MAP.get(type_val)
+        if task_type is None:
+            raise ValueError(f"Unknown recorded task type {type_val}")
         rate_str = str(rate_us // 1000) if task_type != "CONTINUOUS" else None
 
-        # Scheduled programs: ext[0x01] value starts at BLOB offset 0x5A.
+        # Scheduled programs: at the start of the ext[0x01] value.
         # Format: u16 count followed by N u32 comment_ids.
         prog_count = struct.unpack_from("<H", task_data, program_offset)[0]
         max_program_count = (rate_offset - program_offset - 2) // 4
-        if prog_count > max_program_count:
-            raise ValueError("Task record contains too many scheduled programs")
+        schedule_problems = []
         scheduled_programs = []
-        for i in range(prog_count):
-            cid = struct.unpack_from(
-                "<I", task_data, program_offset + 2 + i * 4
-            )[0]
-            prog_name = comment_id_to_program.get(cid)
-            if prog_name:
-                scheduled_programs.append(ScheduledProgram(prog_name, prog_name))
+        if prog_count > max_program_count:
+            # These are fixed offsets reverse-engineered from one reference
+            # file (CIPDemo_RevEng.ACD); observed on real, more recent
+            # project files where every field read at these offsets --
+            # rate/type/priority/watchdog included, not just the count -- is
+            # garbage (all zero, in one case), meaning the whole task record
+            # layout has shifted for that Studio/firmware version rather
+            # than just this one field being corrupt. Recovering the real
+            # offsets for that layout is unreverse-engineered work on the
+            # scale of the rest of this file, not a quick fix, so degrade
+            # gracefully: keep the task (with whatever the fixed offsets
+            # happened to read) but drop the unreadable schedule list
+            # instead of failing the entire project's export over it.
+            schedule_problems.append("Scheduled-program count exceeds its settings region")
+            log.warning(
+                f"Task '{name}': scheduled-program count at the expected "
+                f"offset is implausible ({prog_count} > max {max_program_count}) "
+                "-- this task record's layout doesn't match the known format; "
+                "exporting it with an empty scheduled-program list"
+            )
+        else:
+            for i in range(prog_count):
+                cid = struct.unpack_from(
+                    "<I", task_data, program_offset + 2 + i * 4
+                )[0]
+                prog_name = comment_id_to_program.get(cid)
+                if prog_name:
+                    scheduled_programs.append(ScheduledProgram(prog_name, prog_name))
+                else:
+                    schedule_problems.append(f"Unresolved scheduled program identity {cid}")
 
         event_info = None
         if task_type == "EVENT":
@@ -3056,6 +3279,7 @@ class TaskBuilder(L5xElementBuilder):
         parsed = RxGeneric.from_bytes(record)
         metadata = next((bytes(a.value) for a in parsed.extended_records if a.attribute_id == 1), b'')
         task.cls = source_class(getattr(parsed, 'record_format_version', None), metadata, 'task')
+        task._schedule_problems = schedule_problems
         return task
 
 
@@ -3075,7 +3299,9 @@ class ControllerBuilder(L5xElementBuilder):
         if len(results) != 1:
             raise Exception("Does not contain exactly one root controller node")
 
-        r = RxGeneric.from_bytes(results[0][4])
+        root_id = results[0][1]
+        from acd.l5x.comm_path import read_controller_record
+        r = read_controller_record(results[0][4], results[0][0])
         self._cur.execute(
             "SELECT tag_reference, record_string FROM comments WHERE parent=? "
             "AND member_ref=0 AND rung_content=0 AND record_type IN (1, 2)",
@@ -3091,52 +3317,35 @@ class ControllerBuilder(L5xElementBuilder):
 
         modes = {bytes(a.value) for a in r.extended_records if a.attribute_id == 0x7C}
 
-        def _decode_utf16(key):
-            raw = extended_records.get(key)
-            if raw is None or len(raw) < 2:
-                return ""
-            return bytes(raw[:-2]).decode("utf-16", errors="replace")
+        from acd.l5x.controller_fields import bounded_text
+        metadata_problems = []
+        def text_setting(key, name):
+            fields = [bytes(a.value) for a in r.extended_records if a.attribute_id == key]
+            try:
+                return bounded_text(fields)
+            except ValueError as exc:
+                metadata_problems.append(f'{name}: {exc}')
+                return None
+        sfc_execution_control = text_setting(0x6f, 'SFCExecutionControl')
+        sfc_restart_position = text_setting(0x70, 'SFCRestartPosition')
+        sfc_last_scan = text_setting(0x71, 'SFCLastScan')
 
-        sfc_execution_control = _decode_utf16(0x6F)
-        sfc_restart_position = _decode_utf16(0x70)
-        sfc_last_scan = _decode_utf16(0x71)
-
-        # CommPath prefix (key 0x06A): may be in kaitai extended_records (usually empty),
-        # or in the LastAttributeRecord appended after the counted records (value length
-        # is stored as len_value where actual data = len_value - 4 bytes, UTF-16-LE).
-        from acd.l5x.comm_path import decode_comm_path
-        _comm_path_prefix: Union[str, None] = None
-        if 0x06A in extended_records:
-            _cp_raw = extended_records[0x06A]
-            _cp_str = decode_comm_path(_cp_raw)
-            if _cp_str:
-                _comm_path_prefix = _cp_str
-        else:
-            # LastAttributeRecord tail: located after the (count_record - 1) parsed records.
-            # Header layout: parent_id(4) + unique_tag_id(4) + record_format_version(2) +
-            #   cip_type(2) + comment_id(2) = 14 bytes, then main_record(60), then
-            #   len_record(4) + count_record(4) = 82 bytes total before first AttributeRecord.
-            _raw_record = bytes(results[0][4])
-            _rec_offset = 82
-            for _er in r.extended_records:
-                _rec_offset += 4 + 4 + len(bytes(_er.value))
-            _tail = _raw_record[_rec_offset:]
-            if len(_tail) >= 8:
-                _last_attr_id = struct.unpack_from("<I", _tail, 0)[0]
-                _last_len_value = struct.unpack_from("<I", _tail, 4)[0]
-                if _last_attr_id == 0x06A and _last_len_value >= 4:
-                    _actual_len = _last_len_value - 4
-                    if len(_tail) >= 8 + _actual_len and _actual_len > 0:
-                        _cp_val = _tail[8: 8 + _actual_len]
-                        _cp_str = decode_comm_path(_cp_val)
-                        if _cp_str:
-                            _comm_path_prefix = _cp_str
+        from acd.l5x.comm_path import controller_route, finish_controller_route
+        route_problems = []
+        try:
+            prefix = controller_route(r, bytes(results[0][4]))
+            comm_path = finish_controller_route(prefix, self._cur, results[0][1])
+        except ValueError as exc:
+            comm_path = None
+            reason = f"CommPath: {exc}"
+            route_problems.append(reason)
+            log.warning("Controller {}: {}", results[0][0], reason)
 
         if 0x75 in extended_records:
             sn_raw = hex(struct.unpack("<I", extended_records[0x75])[0])[2:].zfill(8)
             project_sn = f"16#{sn_raw[:4]}_{sn_raw[4:]}"
         else:
-            project_sn = "Unknown"
+            project_sn = None
 
         raw_modified_date = struct.unpack("<Q", extended_records[0x66])[0] / 10000000
         last_modified_date = (
@@ -3219,6 +3428,7 @@ class ControllerBuilder(L5xElementBuilder):
         # whole controller export. This keeps "emit L5X for the readable
         # objects" honest: everything readable comes out, and what could not be
         # rendered is reported in _skipped_tags instead of silently guessed.
+        internal_tags = []
         skipped_tags: List[Dict[str, object]] = []
         for result in results:
             _tag_object_id = result[1]
@@ -3248,6 +3458,8 @@ class ControllerBuilder(L5xElementBuilder):
                 and not tag.name.startswith("__")
             ):
                 tags.append(tag)
+            elif tag._l5x_exclude:
+                internal_tags.append(tag)
 
         # Get the Program Collection and get the programs
         self._cur.execute(
@@ -3273,10 +3485,21 @@ class ControllerBuilder(L5xElementBuilder):
         self._cur.execute(
             "SELECT comp_name, record FROM comps WHERE parent_id=" + str(_program_collection_object_id)
         )
-        comment_id_to_program: Dict[int, str] = {
-            _program_schedule_id(bytes(rec)): pname
-            for pname, rec in self._cur.fetchall()
-        }
+        comment_id_to_program: Dict[int, str] = {}
+        for pname, rec in self._cur.fetchall():
+            try:
+                comment_id_to_program[_program_schedule_id(bytes(rec))] = pname
+            except (EOFError, ValueError, struct.error) as e:
+                # Same corrupt-comps-record case ProgramBuilder.build() above
+                # already tolerates (a program whose extended-attribute list
+                # can't be parsed at all). This program just won't be
+                # resolvable as a task's scheduled program -- better than
+                # losing the whole project's export over one bad record.
+                log.warning(
+                    f"Program '{pname}': couldn't determine its task-schedule "
+                    f"ID ({type(e).__name__}: {e}) -- it won't appear in any "
+                    "task's scheduled-program list"
+                )
 
         # Get the Task Collection and build Tasks
         self._cur.execute(
@@ -3285,6 +3508,7 @@ class ControllerBuilder(L5xElementBuilder):
             + " AND comp_name='RxTaskCollection'"
         )
         task_coll_results = self._cur.fetchall()
+        task_issues = []
         tasks: List[Task] = []
         if task_coll_results:
             _task_collection_object_id = task_coll_results[0][1]
@@ -3294,7 +3518,14 @@ class ControllerBuilder(L5xElementBuilder):
                 + " AND record_type=256"
             )
             for task_result in self._cur.fetchall():
-                tasks.append(TaskBuilder(self._cur, task_result[1]).build(comment_id_to_program))
+                try:
+                    task = TaskBuilder(self._cur, task_result[1]).build(comment_id_to_program)
+                except (ValueError, EOFError, struct.error) as exc:
+                    task_issues.append(dict(code='task-settings', owner=task_result[0], object_id=task_result[1], reason=str(exc)))
+                    continue
+                tasks.append(task)
+                task_issues.extend(dict(code='task-schedule', owner=task.name, object_id=task_result[1], reason=reason)
+                                   for reason in task._schedule_problems)
 
         # Get the AOI Collection and get the AOIs
         results = _get_aoi_records(self._cur, self._object_id)
@@ -3336,11 +3567,16 @@ class ControllerBuilder(L5xElementBuilder):
                 name = '?' if db_name.startswith('$') and db_name.endswith('$') else db_name
                 sources.append((name, mod_oid, parsed, metadata))
 
+            from acd.l5x.module_profile import profile_records
+            from acd.l5x.connection_identity import connection_indexes
+            owned_profiles = profile_records(self._cur, self._object_id)
+            symbols, configs = connection_indexes(self._cur, self._object_id)
             modid_to_name = parent_names([(name, parsed) for name, _, parsed, _ in sources])
             modules = []
             for name, mod_oid, parsed, metadata in sources:
                 builder = ModuleBuilder(self._cur, mod_oid, modid_to_name,
-                                        _catalog_table=self._catalog_table)
+                                        _catalog_table=self._catalog_table, _profile_records=owned_profiles,
+                                        _connection_symbols=symbols, _config_symbols=configs)
                 try:
                     modules.append(builder.build_from_descriptor(name, parsed, metadata))
                 except ModuleDescriptorError as exc:
@@ -3402,16 +3638,6 @@ class ControllerBuilder(L5xElementBuilder):
             major_rev = "0"
             minor_rev = "0"
 
-        comm_path = _comm_path_prefix
-        if comm_path and comm_path.casefold().endswith("\\backplane\\"):
-            slots = [m._slot for m in modules if m.major_fault == "true"]
-            if len(slots) == 1 and slots[0] not in (None, 0xFFFFFFFF):
-                comm_path += str(slots[0])
-            else:
-                log.warning("Controller {}: omitting incomplete backplane CommPath without a known slot",
-                            controller_name)
-                comm_path = None
-
         controller = Controller(
             controller_name,
             "Target",
@@ -3446,11 +3672,32 @@ class ControllerBuilder(L5xElementBuilder):
         )
         # Diagnostics: controller-scoped tags that could not be faithfully
         # reconstructed (see the tag loop above). Empty when everything parsed.
+        from acd.l5x.module_profile import associate_ports
+        associate_ports(controller.modules)
+        if len(modules) > 1 and all(getattr(m, '_physical_profile', None) for m in modules):
+            from acd.l5x.module_order import order_modules
+            try:
+                controller.modules = order_modules(modules)
+            except ValueError as exc:
+                module_issues.append(dict(code='module-order', owner=controller_name, reason=str(exc)))
+        controller._task_issues = task_issues
         controller._module_issues = module_issues
+        from acd.l5x.controller_fields import change_mask
+        fields = [bytes(a.value) for a in r.extended_records if a.attribute_id == 1]
+        mask = change_mask(r.cip_type, getattr(r, 'record_format_version', None), fields)
+        if mask is not None:
+            controller._security_mask = mask
+        controller._verified_redundancy_enabled = (r.cip_type == 0x8e and
+            {99: 135, 103: 136}.get(r.record_format_version) == len(_ctrl_ext001) and _ctrl_ext001[14] == 1)
+        controller._internal_tags = internal_tags
         controller._skipped_tags = skipped_tags
         from acd.l5x.controller_fields import description_xml, topology
         controller._description_xml = description_xml(comment_results)
-        controller._metadata_problems = []
+        controller._metadata_problems = route_problems + metadata_problems
+        try:
+            controller.aois = ordered_aoi_definitions(controller.aois)
+        except ValueError as exc:
+            controller._metadata_problems.append(str(exc))
         try:
             if len(modes) > 1:
                 raise ValueError("Conflicting controller Ethernet topology attributes")
@@ -3458,12 +3705,15 @@ class ControllerBuilder(L5xElementBuilder):
         except ValueError as exc:
             controller._metadata_problems.append(str(exc))
             log.warning("Controller {}: {}", controller_name, exc)
+        from acd.l5x.tag_classes import apply_controller_classes
+        apply_controller_classes(controller, self._cur, root_id)
         return controller
 
 
 @dataclass
 class ProjectBuilder:
     quick_info_filename: PathLike
+    controller: Optional[Controller] = None
 
     def build(self) -> RSLogix5000Content:
         element = ET.parse(self.quick_info_filename)
@@ -3517,9 +3767,14 @@ class ProjectBuilder:
         export_options = (
             "NoRawData L5KData DecoratedData ForceProtectedEncoding AllProjDocTrans"
         )
+        if self.controller is not None:
+            from acd.l5x.controller_fields import apply_controller_slot, apply_standard_5580_capabilities, apply_quick_settings
+            apply_controller_slot(rslogix_content_element, self.controller)
+            apply_standard_5580_capabilities(rslogix_content_element, self.controller)
+            apply_quick_settings(rslogix_content_element, self.controller, software_revision)
         return RSLogix5000Content(
             target_name,
-            None,
+            self.controller,
             schema_revision,
             software_revision,
             target_name,
