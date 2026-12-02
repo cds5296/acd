@@ -2164,6 +2164,16 @@ class TagBuilder(L5xElementBuilder):
             name = metadata[2 : 2 + name_length].decode("utf-8", errors="replace")
 
         raw_radix = r.main_record.radix
+        from acd.l5x.fixed_alias import fixed_alias
+        try:
+            recovered = fixed_alias(self._cur, r, raw_rec, self._object_id, results[0][2])
+        except ValueError as exc:
+            tag = Tag(name, name, "Alias", None, radix_enum(raw_radix) if raw_radix else None,
+                      external_access, None, None, r.main_record.data_table_instance, comment_results)
+            tag._alias_issue = str(exc)
+            return tag
+        if recovered is not None:
+            extended_records[0x65] = recovered
         if 0x65 in extended_records:
             target = self._legacy_alias_for(extended_records[0x65])
             if not target or "\x00" in target:

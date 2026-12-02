@@ -62,6 +62,8 @@ def assess(project):
         add('decoder', 'Project', note)
     for owner in [controller] + list(controller.programs):
         for tag in owner.tags:
+            if getattr(tag, '_alias_issue', None):
+                add('alias-target', owner.name + '/' + tag.name, tag._alias_issue)
             if tag.tag_type != 'Alias' and not getattr(tag, '_l5x_exclude', False):
                 problem = getattr(tag, '_value_problem', None)
                 if problem or not (getattr(tag, '_value_xml', '') or getattr(tag, '_source_value_xml', '')):
