@@ -78,3 +78,18 @@ def test_only_wholly_bounded_template_members_get_default_data():
     decl.name = 'B'
     with pytest.raises(ValueError, match='exceeds'):
         member_default(encoder, layout, prefix, decl)
+
+
+def test_protected_declarations_receive_no_defaults():
+    import sqlite3
+    from types import SimpleNamespace
+    from acd.l5x.aoi_defaults import attach_defaults
+
+    aoi = SimpleNamespace(name="ProtectedExample", parameters=None, local_tags=None)
+    db = sqlite3.connect(":memory:")
+    try:
+        db.execute("CREATE TABLE comps(object_id, parent_id, record_type)")
+        attach_defaults(SimpleNamespace(aois=[aoi]), db.cursor(), None, None)
+    finally:
+        db.close()
+    assert aoi.parameters is None and aoi.local_tags is None
