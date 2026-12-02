@@ -24,7 +24,44 @@ def test_text_selector_needs_scope_routine_and_sheet_endpoints():
     assert links == [dict(source=6,destination=9)]
     with pytest.raises(ValueError,match='crosses'):
         sheet_text(db.cursor(),1,3,{10})
-    db.execute("INSERT INTO comments SELECT * FROM comments WHERE member_ref=8")
+    db.execute("UPDATE comments SET record_type=9 WHERE member_ref=8")
+    assert sheet_text(db.cursor(),1,3,{9}) == (boxes,links)
+    db.execute("INSERT INTO comments SELECT parent,member_ref,7,rung_content,tag_reference,'conflict' FROM comments WHERE member_ref=8")
     with pytest.raises(ValueError,match='ambiguous'):
         sheet_text(db.cursor(),1,3,{9})
+    issues = []
+    omitted, _ = sheet_text(db.cursor(), 1, 3, {9}, issues=issues)
+    assert omitted[0]['text'] is None and issues == ['Missing or ambiguous drawing text for sheet 3, label 42']
+    from acd.l5x.graphic_export import append_notes
+    content = []
+    assert append_notes(content, {9: 0}, 1, omitted, links) == 2
+    assert content == []
     db.close()
+
+
+def test_graph_note_framing_preserves_each_source_line_break():
+    from xml.etree import ElementTree as ET
+    from acd.l5x.graphic_export import append_notes
+    content = []
+    ids = {10: 0}
+    assert append_notes(content, ids, 1, [dict(object_id=20, label=1, x=0, y=0,
+                        text='Left\r\r\nRight')], [dict(source=20, destination=10)]) == 2
+    assert ET.fromstring(content[0]).findtext('Text') == '\nLeft\n\nRight\n'
+    assert ET.fromstring(content[1]).attrib == {'FromID': '1', 'ToID': '0'}
+
+def test_chart_note_ids_follow_emitted_chart_nodes(monkeypatch):
+    from xml.etree import ElementTree as ET
+    from acd.l5x import sfc_graph
+
+    step = dict(kind="Step", object_id=11, label=1, x=0, y=0,
+                operand="Start", desc_x=0, desc_y=0)
+    box = dict(object_id=15, label=0, x=8, y=4, text="Note")
+    sheet = dict(nodes=[step], links=[], boxes=[box],
+                 attachments=[dict(source=15, destination=11)], text_issue=None)
+    monkeypatch.setattr(sfc_graph, "inspect_chart", lambda *args: [sheet])
+    monkeypatch.setattr(sfc_graph, "routine_names", lambda *args: {})
+    xml, issue = sfc_graph.chart_xml(None, 1, None, {})
+    chart = ET.fromstring(xml)
+    assert issue is None
+    assert chart.find("TextBox").get("ID") == "1"
+    assert chart.find("Attachment").attrib == {"FromID": "1", "ToID": "0"}

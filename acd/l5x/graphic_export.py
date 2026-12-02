@@ -29,12 +29,34 @@ def ordered(items):
     return sorted(items, key=lambda item: item["label"])
 
 
-def fbd_xml(cursor, routine_id, paper):
+def append_notes(content, ids, next_id, boxes, attachments):
+    unavailable = set()
+    for box in ordered(boxes):
+        if box["object_id"] in ids:
+            raise ValueError("Duplicate graphical object ID")
+        ids[box["object_id"]] = next_id
+        if box["text"] is None:
+            unavailable.add(box["object_id"])
+            next_id += 1
+            continue
+        text = box["text"].replace("\r\n", "\n").replace("\r", "\n")
+        content.append(element("TextBox", dict(ID=next_id, X=box["x"], Y=box["y"]),
+                               [element("Text", {}, [cdata(text)])]))
+        next_id += 1
+    for link in sorted(attachments, key=lambda a: (ids[a["source"]], ids[a["destination"]])):
+        if link["source"] in unavailable:
+            continue
+        content.append(element("Attachment", dict(FromID=ids[link["source"]], ToID=ids[link["destination"]])))
+    return next_id
+
+
+def fbd_xml(cursor, routine_id, paper, issues):
     sheets = []
     next_id = 0
     for sheet in inspect(cursor, routine_id):
         if "text_error" in sheet:
             raise ValueError(sheet["text_error"])
+        issues.extend(sheet.get("note_issues", ()))
         ids = {}
         content = []
         for kind in ("IRef", "ORef", "Block"):
@@ -60,16 +82,7 @@ def fbd_xml(cursor, routine_id, paper):
                 attrs["ToParam"] = wire["to_param"]
             content.append(element("Wire", attrs))
 
-        for box in ordered(sheet["text_boxes"]):
-            if box["object_id"] in ids:
-                raise ValueError("Duplicate graphical object ID")
-            ids[box["object_id"]] = next_id
-            text = box["text"].replace("\r\n", "\n")
-            content.append(element("TextBox", dict(ID=next_id, X=box["x"], Y=box["y"]),
-                                   [element("Text", {}, [cdata(text)])]))
-            next_id += 1
-        for link in sorted(sheet["attachments"], key=lambda a: (ids[a["source"]], ids[a["destination"]])):
-            content.append(element("Attachment", dict(FromID=ids[link["source"]], ToID=ids[link["destination"]])))
+        next_id = append_notes(content, ids, next_id, sheet["text_boxes"], sheet["attachments"])
         sheets.append(element("Sheet", {"Number": sheet["number"]}, content or None))
     return element("FBDContent", paper, sheets)
 
@@ -85,12 +98,17 @@ def attach_graphs(cursor, controller, decoder_factory, properties):
             try:
                 paper, missing = routine_paper(cursor, routine._object_id, properties)
                 if routine.type == 'FBD':
-                    routine._graph_xml = fbd_xml(cursor, routine._object_id, paper)
+                    notes = []
+                    routine._graph_xml = fbd_xml(cursor, routine._object_id, paper, notes)
                     reason = 'FBD description visibility, box widths and execution-order settings remain unverified'
+                    if notes:
+                        reason += '. ' + '. '.join(notes)
                 else:
-                    routine._graph_xml = chart_xml(cursor, routine._object_id, decoder_factory, paper)
+                    routine._graph_xml, notes_issue = chart_xml(cursor, routine._object_id, decoder_factory, paper)
                     reason = ('SFC initial-step and expression flags, action/display settings '
                               'and link visibility remain unverified')
+                    if notes_issue:
+                        reason += '. ' + notes_issue
                 if missing:
                     reason += '. Missing, ambiguous or unsupported ' + ', '.join(missing)
                 routine._graph_issue = reason

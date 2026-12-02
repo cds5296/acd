@@ -75,7 +75,16 @@ def inspect_chart(cur,routine,factory):
             if struct.unpack_from('<I', b, 28)[0] != 1 or struct.unpack_from('<I', b, 36)[0] != 0:
                 raise ValueError('Unsupported SFC link endpoints')
             links.append(dict(source=a,destination=bp,label=struct.unpack_from('<I', b, 20)[0]))
-        out.append(dict(number=struct.unpack_from('<I',raw,40)[0],nodes=list(nodes.values()),links=links))
+        from acd.l5x.fbd_text import sheet_text
+        text_issue = None
+        try:
+            missing = []
+            boxes, attachments = sheet_text(cur, routine, sheet, nodes, issues=missing)
+            text_issue = '. '.join(missing) or None
+        except ValueError as exc:
+            boxes, attachments = [], []
+            text_issue = str(exc)
+        out.append(dict(boxes=boxes, attachments=attachments, text_issue=text_issue, number=struct.unpack_from('<I',raw,40)[0],nodes=list(nodes.values()),links=links))
     if not out or len({s['number'] for s in out})!=len(out):
         raise ValueError('Missing or ambiguous SFC sheets')
     return sorted(out,key=lambda s:s['number'])
@@ -103,7 +112,7 @@ def routine_names(cur, routine):
 
 
 def chart_xml(cur, routine, factory, paper):
-    from acd.l5x.graphic_export import cdata, element, ordered
+    from acd.l5x.graphic_export import append_notes, cdata, element, ordered
     sheets = inspect_chart(cur, routine, factory)
     if len(sheets) != 1:
         raise ValueError("Unsupported multi-sheet SFC layout")
@@ -124,4 +133,6 @@ def chart_xml(cur, routine, factory, paper):
     for link in ordered(sheet["links"]):
         content.append(element("DirectedLink", dict(FromID=ids[link["source"]],
                                                     ToID=ids[link["destination"]])))
-    return element("SFCContent", {**paper, **routine_names(cur, routine)}, content or None)
+    append_notes(content, ids, len(ids), sheet["boxes"], sheet["attachments"])
+    result = element("SFCContent", {**paper, **routine_names(cur, routine)}, content or None)
+    return result, sheet['text_issue']
