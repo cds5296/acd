@@ -12,6 +12,7 @@ from module_fixture import module_acd, module_descriptor
 @pytest.mark.parametrize('excluded_word,trailer', [(True, b''), (False, b'TAIL')])
 def test_owned_terminal_module_through_converter(tmp_path, mode, excluded_word, trailer):
     value = module_descriptor() + bytearray(1504 - 946)
+    struct.pack_into('<HHHBB', value, 2, 1, 12, 298, 1, 1)
     value[-4:] = b'last'
     src = module_acd(tmp_path, [value], revision=173, final_padding=False,
                      excluded_word=excluded_word, trailer=trailer)
@@ -21,7 +22,7 @@ def test_owned_terminal_module_through_converter(tmp_path, mode, excluded_word, 
     modules = ET.parse(out).findall(".//Module[@Name='TestModule']")
     assert len(modules) == 1
     assert modules[0].get('ParentModule') == 'Local'
-    assert modules[0].get('CatalogNumber') == '1756-L72'
+    assert modules[0].get('CatalogNumber') == '1769-AENTR'
     assert modules[0].get('Inhibited') == 'false'
     incomplete = [d for d in result.diagnostics
                   if d['code'] == 'module-descriptor-tail' and d['owner'] == 'TestModule']

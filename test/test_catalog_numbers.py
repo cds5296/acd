@@ -98,3 +98,15 @@ def test_controllogix_l7x_ids_resolve_natively():
 def test_additional_controller_and_drive_identities():
     assert catalog_number_for_identity((1, 14, 96)) == '1756-L75'
     assert catalog_number_for_identity((1, 150, 9)) == 'PowerFlex 525-EENET'
+
+
+def test_displayed_model_fallback_requires_both_revision_bytes_and_respects_overrides():
+    from acd.l5x.catalog_numbers import catalog_number_for_identity
+
+    identity = (1, 10, 40)
+    for minor in (1, 2):
+        assert catalog_number_for_identity(identity, {}, 2, minor) == '1769-OF8C/A'
+    for major, minor in [(None, None), (2, None), (2, 3), (1, 1)]:
+        assert catalog_number_for_identity(identity, {}, major, minor) == 'CIP-1-10-40'
+    assert catalog_number_for_identity(identity, {identity: 'custom'}, 2, 1) == 'custom'
+    assert catalog_number_for_identity(identity, {(*identity, 2): 'custom-2'}, 2, 1) == 'custom-2'

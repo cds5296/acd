@@ -295,10 +295,32 @@ def _fallback_catalog_number(identity: Tuple[int, int, int]) -> str:
     return f"CIP-{vendor}-{product_type}-{product_code}"
 
 
+# Models displayed in the public Studio hardware trees attached to hutcheb/acd#12
+# and #13. Keys include the complete firmware revision from each named module.
+# Several profile catalog keywords omit the displayed series suffix.
+_DISPLAYED_MODULE_MODELS = {
+    (1, 0, 17, 1, 1): "1769-MODULE",
+    (1, 7, 5, 3, 1): "1756-IA16I",
+    (1, 7, 7, 3, 1): "1756-OA16I",
+    (1, 7, 82, 1, 1): "1769-IA16/A",
+    (1, 7, 82, 3, 1): "1769-IA16/A",
+    (1, 7, 87, 3, 1): "1769-OW8I/B",
+    (1, 10, 36, 1, 2): "1769-IT6/A",
+    (1, 10, 38, 1, 1): "1769-IF8/A",
+    (1, 10, 40, 2, 1): "1769-OF8C/A",
+    (1, 10, 40, 2, 2): "1769-OF8C/A",
+    (1, 10, 44, 2, 1): "1769-IF4I/A",
+    (1, 12, 105, 2, 1): "1769-SDN/B",
+    (1, 12, 298, 1, 1): "1769-AENTR",
+    (1, 14, 108, 34, 11): "1769-L36ERM",
+}
+
+
 def catalog_number_for_identity(
     identity: Tuple[int, int, int],
     table: Optional[Dict[Tuple[int, ...], str]] = None,
     major_revision: Optional[int] = None,
+    minor_revision: Optional[int] = None,
 ) -> str:
     """Resolve the CatalogNumber string for a CIP identity triple.
 
@@ -308,7 +330,8 @@ def catalog_number_for_identity(
          match enabling /B vs /C disambiguation;
       2. ``(vendor, product_type, product_code)`` 3-tuple in ``table`` — base
          match (default: the built-in ``CATALOG_NUMBERS``);
-      3. a structured ``CIP-<vendor>-<type>-<code>`` placeholder.
+      3. a displayed module model verified at the exact major and minor revision;
+      4. a structured ``CIP-<vendor>-<type>-<code>`` placeholder.
 
     To use a richer/shared catalog (Rockwell's own data, or the module
     templates aei-logix5000 extracts), load it with
@@ -342,4 +365,8 @@ def catalog_number_for_identity(
             return table[specific]
     if identity in table:
         return table[identity]
+    if major_revision is not None and minor_revision is not None:
+        model = _DISPLAYED_MODULE_MODELS.get((*identity, major_revision, minor_revision))
+        if model is not None:
+            return model
     return _fallback_catalog_number(identity)
