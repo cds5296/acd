@@ -20,7 +20,7 @@ _ILLEGAL_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
 
 
 def _decode_line_text(record):
-    """Read the observed fffeff + u8 code-unit count + UTF-16LE layout.
+    """Read a bounded short or extended UTF-16 code-unit count.
 
     Validate the entire payload: an unsupported length encoding must be reported
     rather than quietly returning a truncated line. Empty strings are real lines.
@@ -30,6 +30,10 @@ def _decode_line_text(record):
         raise ValueError("missing ST text header")
     length = record[offset + 3]
     payload = record[offset + 4:]
+    if length == 0xff and len(payload) != 2 * length and len(payload) >= 2:
+        wide_length, = struct.unpack_from('<H', payload)
+        if 0xff <= wide_length < 0xffff:
+            length, payload = wide_length, payload[2:]
     if len(payload) != length * 2:
         raise ValueError("ST text length mismatch or unsupported length encoding")
     text = payload.decode("utf-16-le")
