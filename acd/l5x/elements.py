@@ -1128,8 +1128,8 @@ class Controller(L5xElement):
     download_project_documentation_and_extended_properties: str
     download_project_custom_properties: str
     report_minor_overflow: str
-    auto_diags_enabled: str
-    web_server_enabled: str
+    auto_diags_enabled: Union[str, None]
+    web_server_enabled: Union[str, None]
     data_types: List[DataType]
     modules: List[Module]
     tags: List[Tag]
@@ -1168,13 +1168,16 @@ class Controller(L5xElement):
         idx = base.index(">")
         open_tag = base[: idx + 1]
 
+        security_code = ' Code="0"' if getattr(self, '_security_code', None) == '0' else ''
+        mask = getattr(self, '_security_mask', None)
+        change_mask = f' ChangesToDetect="{mask}"' if mask is not None else ''
         redundancy_enabled_str = "true" if self._redundancy_enabled else "false"
         # When present, Description precedes the controller configuration.
         parts = [
             open_tag,
             getattr(self, "_description_xml", "<Description></Description>"),
             f'<RedundancyInfo Enabled="{redundancy_enabled_str}"/>',
-            '<Security/>',
+            f'<Security{security_code}{change_mask}/>',
             getattr(self, '_safety_map_xml', '<SafetyInfo/>'),
             self._section_xml("data_types", "DataTypes"),
             self._section_xml("modules", "Modules"),
@@ -1204,6 +1207,8 @@ class Controller(L5xElement):
         Emit that descriptor when the root CPU has an Ethernet port; otherwise an
         empty <EthernetPorts/> (a CPU without integrated Ethernet, e.g. L74, has none).
         """
+        if getattr(self, '_omit_embedded_ethernet', False):
+            return ''
         for mod in self.modules:
             if mod.major_fault != "true":
                 continue  # not the root CPU
@@ -3107,15 +3112,18 @@ class ControllerBuilder(L5xElementBuilder):
 
         modes = {bytes(a.value) for a in r.extended_records if a.attribute_id == 0x7C}
 
-        def _decode_utf16(key):
-            raw = extended_records.get(key)
-            if raw is None or len(raw) < 2:
-                return ""
-            return bytes(raw[:-2]).decode("utf-16", errors="replace")
-
-        sfc_execution_control = _decode_utf16(0x6F)
-        sfc_restart_position = _decode_utf16(0x70)
-        sfc_last_scan = _decode_utf16(0x71)
+        from acd.l5x.controller_fields import bounded_text
+        metadata_problems = []
+        def text_setting(key, name):
+            fields = [bytes(a.value) for a in r.extended_records if a.attribute_id == key]
+            try:
+                return bounded_text(fields)
+            except ValueError as exc:
+                metadata_problems.append(f'{name}: {exc}')
+                return None
+        sfc_execution_control = text_setting(0x6f, 'SFCExecutionControl')
+        sfc_restart_position = text_setting(0x70, 'SFCRestartPosition')
+        sfc_last_scan = text_setting(0x71, 'SFCLastScan')
 
         from acd.l5x.comm_path import controller_route, finish_controller_route
         route_problems = []
@@ -3132,7 +3140,7 @@ class ControllerBuilder(L5xElementBuilder):
             sn_raw = hex(struct.unpack("<I", extended_records[0x75])[0])[2:].zfill(8)
             project_sn = f"16#{sn_raw[:4]}_{sn_raw[4:]}"
         else:
-            project_sn = "Unknown"
+            project_sn = None
 
         raw_modified_date = struct.unpack("<Q", extended_records[0x66])[0] / 10000000
         last_modified_date = (
@@ -3449,11 +3457,18 @@ class ControllerBuilder(L5xElementBuilder):
             except ValueError as exc:
                 module_issues.append(dict(code='module-order', owner=controller_name, reason=str(exc)))
         controller._module_issues = module_issues
+        from acd.l5x.controller_fields import change_mask
+        fields = [bytes(a.value) for a in r.extended_records if a.attribute_id == 1]
+        mask = change_mask(r.cip_type, getattr(r, 'record_format_version', None), fields)
+        if mask is not None:
+            controller._security_mask = mask
+        controller._verified_redundancy_enabled = (r.cip_type == 0x8e and
+            {99: 135, 103: 136}.get(r.record_format_version) == len(_ctrl_ext001) and _ctrl_ext001[14] == 1)
         controller._internal_tags = internal_tags
         controller._skipped_tags = skipped_tags
         from acd.l5x.controller_fields import description_xml, topology
         controller._description_xml = description_xml(comment_results)
-        controller._metadata_problems = route_problems
+        controller._metadata_problems = route_problems + metadata_problems
         try:
             controller.aois = ordered_aoi_definitions(controller.aois)
         except ValueError as exc:
@@ -3528,8 +3543,10 @@ class ProjectBuilder:
             "NoRawData L5KData DecoratedData ForceProtectedEncoding AllProjDocTrans"
         )
         if self.controller is not None:
-            from acd.l5x.controller_fields import apply_controller_slot
+            from acd.l5x.controller_fields import apply_controller_slot, apply_standard_5580_capabilities, apply_quick_settings
             apply_controller_slot(rslogix_content_element, self.controller)
+            apply_standard_5580_capabilities(rslogix_content_element, self.controller)
+            apply_quick_settings(rslogix_content_element, self.controller, software_revision)
         return RSLogix5000Content(
             target_name,
             self.controller,
