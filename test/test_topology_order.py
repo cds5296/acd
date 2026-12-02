@@ -21,6 +21,14 @@ def test_numeric_network_and_slot_order_with_explicit_ancestry():
     assert [m.name for m in order_modules(modules)] == ['Root', 'Near', 'Three', 'Twelve', 'Far']
 
 
+def test_unnamed_leaves_sort_by_their_unique_attachment():
+    leaves = [module('?', 'Chassis', addr, 'ICP', 3) for addr in ('9', '1')]
+    chassis = module('Chassis', 'Chassis', '0')
+    assert order_modules([*leaves, chassis]) == [chassis, leaves[1], leaves[0]]
+    with pytest.raises(ValueError, match='Unknown parent'):
+        order_modules([chassis, *leaves, module('X', '?', '2', 'ICP', 3)])
+
+
 @pytest.mark.parametrize('children', [
     [module('A', 'R', '192.0.2.2'), module('B', 'R', '192.0.2.2')],
     [module('A', 'B', '192.0.2.1'), module('B', 'A', '192.0.2.2')],

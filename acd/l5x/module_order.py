@@ -23,9 +23,10 @@ def attachment(module, parent):
 
 def order_modules(modules):
     """Return the source order only after validating every parent and sibling."""
-    by_name = {module.name: module for module in modules}
-    roots = [module for module in modules if module.parent_module == module.name]
-    if len(by_name) != len(modules) or len(roots) != 1:
+    named = [module for module in modules if module.name != '?']
+    by_name = {module.name: module for module in named}
+    roots = [module for module in named if module.parent_module == module.name]
+    if len(by_name) != len(named) or len(roots) != 1:
         raise ValueError('Missing or ambiguous root or duplicate module name')
     children = defaultdict(dict)
     for module in modules:
