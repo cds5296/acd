@@ -160,6 +160,13 @@ class RxGeneric:
         return CurrentRxGeneric.from_bytes(raw)
 
 
+def read_definition_record(raw):
+    """Opt into header-only reading solely for an explicitly protected envelope."""
+    if len(raw) >= 82 and struct.unpack_from("<I", raw, 78)[0] == ENCRYPTED_ENVELOPE_MAGIC:
+        return RxGeneric.from_bytes(raw, allow_protected=True)
+    return RxGeneric.from_bytes(raw)
+
+
 def read_reference_record(raw):
     """Read Rx metadata without treating an ambiguous module link as a name."""
     from acd.record.attribute_bounds import AmbiguousModuleLink

@@ -12,6 +12,7 @@ from sqlite3 import Cursor
 from typing import List, Tuple, Dict, Union, Optional
 
 from acd.l5x.safety_networks import decode as decode_safety_networks, port_attributes
+from acd.record.rx import read_definition_record
 from acd.l5x.conversion_notes import ConversionNotes
 from acd.l5x.module_descriptor import ModuleDescriptorError, read_module_descriptor
 from loguru import logger as log
@@ -2458,7 +2459,7 @@ class RoutineBuilder(L5xElementBuilder):
         results = self._cur.fetchall()
 
         try:
-            r = RxGeneric.from_bytes(results[0][3], allow_protected=True)
+            r = read_definition_record(results[0][3])
         except Exception:
             r = None
         if r is None or getattr(r, 'protected', False):
@@ -2727,10 +2728,10 @@ class AoiBuilder(L5xElementBuilder):
         aoi_record = bytes(results[0][3])
         name = results[0][0]
         try:
-            _r_aoi = RxGeneric.from_bytes(aoi_record, allow_protected=True)
+            _r_aoi = read_definition_record(aoi_record)
         except Exception:
             _r_aoi = None
-        if _r_aoi is not None and _r_aoi.protected:
+        if getattr(_r_aoi, 'protected', False):
             return self._build_protected(name)
 
         # --- Revision (major.minor) from ext[0x01] ---
