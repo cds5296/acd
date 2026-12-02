@@ -79,3 +79,13 @@ def test_aoi_type_dependencies_precede_their_owners_with_sorted_independent_root
     c.parameters.append(N(data_type='a'))
     with pytest.raises(ValueError, match='Cyclic'):
         ordered_aoi_definitions([a, b, c])
+
+
+def test_unreadable_declarations_cannot_establish_dependency_order():
+    from types import SimpleNamespace
+    import pytest
+    from acd.l5x.elements import ordered_aoi_definitions
+
+    item = SimpleNamespace(name="ProtectedExample", parameters=None, local_tags=None)
+    with pytest.raises(ValueError, match="declarations unreadable for ProtectedExample"):
+        ordered_aoi_definitions([item])

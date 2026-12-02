@@ -156,6 +156,8 @@ def ordered_aoi_definitions(items):
         raise ValueError('Duplicate AOI name in definition order')
     dependencies = {}
     for name, item in by_name.items():
+        if item.parameters is None or item.local_tags is None:
+            raise ValueError(f"Cannot establish definition order: declarations unreadable for {item.name}")
         declarations = [*item.parameters, *item.local_tags]
         types = {(getattr(decl, 'data_type', None) or '').upper() for decl in declarations}
         dependencies[name] = sorted(types.intersection(by_name))
