@@ -321,11 +321,11 @@ class ValueEncoder:
         return '<Data Format="Decorated">' + self.decorated(node) + '</Data>'
 
     @staticmethod
-    def active_string_xml(node):
+    def active_string_xml(node, element='Data'):
         active = ''.join(_escape_byte(b) for b in node[3][:node[2]])
-        return f'<Data Format="String" Length="{node[2]}">' + _cdata("'" + active + "'") + '</Data>'
+        return f'<{element} Format="String" Length="{node[2]}">' + _cdata("'" + active + "'") + f'</{element}>'
 
-    def encode(self, kind, data, dimensions=None, radix=None):
+    def encode(self, kind, data, dimensions=None, radix=None, *, default_data=False):
         if not kind:
             raise UnresolvedValue('Missing declared data type')
         shape = parse_dimensions(dimensions)
@@ -336,10 +336,15 @@ class ValueEncoder:
         if len(data) != expected:
             raise UnresolvedValue('value buffer size does not match declared layout')
         node = self.decode(kind, data, dimensions=shape)
-        l5k = '<Data Format="L5K">' + _cdata(self.l5k(node)) + '</Data>'
+        element = 'DefaultData' if default_data else 'Data'
+        l5k = f'<{element} Format="L5K">' + _cdata(self.l5k(node)) + f'</{element}>'
         if node[0] == 'string':
-            return l5k + self.active_string_xml(node)
-        return l5k + '<Data Format="Decorated">' + self.decorated(node, radix=radix) + '</Data>'
+            return l5k + self.active_string_xml(node, element)
+        if default_data and node[:2] == ('scalar', 'BOOL') and radix == 'Binary':
+            decorated = f'<DataValue DataType="BOOL" Radix="Binary" Value="{node[2]}"/>'
+        else:
+            decorated = self.decorated(node, radix=radix)
+        return l5k + f'<{element} Format="Decorated">' + decorated + f'</{element}>'
 
 
 def bounded_value_prefix(cursor, oid, expected):
@@ -361,7 +366,7 @@ def bounded_value_prefix(cursor, oid, expected):
     return value if len(value) == expected - 4 else None
 
 
-def attach_values(controller, cursor, layouts, problems):
+def attach_values(controller, cursor, layouts, problems, *, comps_path=None):
     encoder = ValueEncoder(layouts, {}, {aoi.name.upper() for aoi in controller.aois})
     unresolved = []
     owners = [('Controller', controller.tags)] + [('Program:' + p.name, p.tags) for p in controller.programs]
@@ -405,6 +410,9 @@ def attach_values(controller, cursor, layouts, problems):
                     except (ValueError, EOFError, struct.error) as problem:
                         tag._value_problem = str(problem)
                 unresolved.append({'owner': owner, 'tag': tag.name, 'data_type': tag.data_type, 'reason': tag._value_problem})
+    if comps_path is not None:
+        from acd.l5x.aoi_defaults import attach_defaults
+        attach_defaults(controller, cursor, encoder, comps_path)
     controller._unresolved_values = unresolved
     if unresolved:
         log.warning('{} tag values remain unresolved; no values were invented', len(unresolved))

@@ -40,3 +40,28 @@ def declaration_metadata(record):
     if len(fields) != 1 or len(fields[0]) != 590:
         raise ValueError('Missing, ambiguous or incorrectly sized AOI declaration metadata')
     return fields[0]
+
+
+def absent_scan_modes(cursor, owner, definition):
+    """Undefined optional routines cannot have their Execute checkbox selected."""
+    unknown = (None, None)
+    if (getattr(definition, 'cip_type', None), getattr(definition, 'record_format_version', None)) != (0x338, 21):
+        return unknown
+    groups = cursor.execute(
+        "SELECT object_id FROM comps WHERE parent_id=? AND comp_name='RxRoutineCollection' AND record_type!=512",
+        (owner,)).fetchall()
+    if len(groups) != 1:
+        return unknown
+    group = groups[0][0]
+    names = set()
+    for name, raw in cursor.execute("SELECT comp_name,record FROM comps WHERE parent_id=? AND record_type!=512",
+                                    (group,)):
+        key = name.casefold() if name else ''
+        if (key in names or key not in {'logic', 'prescan', 'postscan', 'enableinfalse'}
+                or len(raw) < 82 or int.from_bytes(raw[:4], 'little') != group
+                or struct.unpack_from('<HH', raw, 8) not in ((53, 0x338), (54, 0x338))):
+            return unknown
+        names.add(key)
+    if 'logic' not in names:
+        return unknown
+    return tuple(None if name in names else 'false' for name in ('postscan', 'enableinfalse'))
