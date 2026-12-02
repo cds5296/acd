@@ -820,6 +820,10 @@ class Module(L5xElement):
         key = (self.vendor, self.product_type, self.product_code)
         self._missing_slot_ports = []
         port_defs = PORT_STRUCTURES.get(key)
+        from acd.l5x.module_profile import physical_xml
+        source = physical_xml(self, port_defs)
+        if source is not None:
+            return source
         if port_defs is None:
             return '<Ports/>'
 
@@ -847,6 +851,9 @@ class Module(L5xElement):
                 slot = self._slot
                 if upstream_str == "false" and self._backplane_slot not in (None, 0xffff):
                     slot = self._backplane_slot
+                quick_slot = getattr(self, '_controller_slot', None)
+                if is_root and pd.port_type == 'ICP' and quick_slot is not None:
+                    slot = quick_slot if slot in (None, 0xffffffff, quick_slot) else None
                 if slot in (None, 0xffffffff):
                     self._missing_slot_ports.append(pd.port_id)
                     addr_attr = ""
@@ -1488,6 +1495,7 @@ class ModuleBuilder(L5xElementBuilder):
     _modid_to_name: Dict[int, str] = field(default_factory=dict)
     # Optional richer CIP-identity -> catalog-number table (None -> built-in only).
     _catalog_table: Union[Dict[Tuple[int, int, int], str], None] = None
+    _profile_records: dict = field(default_factory=dict)
 
     def _ip_from_data_collection(self, icp_slot: int) -> str:
         """Look up the Ethernet IP for a local backplane module via RxDataCollection.
@@ -1674,7 +1682,19 @@ class ModuleBuilder(L5xElementBuilder):
             ip_len = struct.unpack("<H", e1[0x30:0x32])[0]
             if ip_len:
                 ip_address = e1[0x32:0x32 + ip_len].rstrip(b"\x00").decode("ascii", errors="replace")
-        if not ip_address and slot:
+        profile = None
+        profile_problem = None
+        if r.record_format_version == 166 and len(e1) == 946:
+            from acd.l5x.module_profile import owned_profile
+            try:
+                profile = owned_profile(self._profile_records, e1)
+            except (ValueError, KeyError, EOFError, struct.error) as exc:
+                profile_problem = str(exc)
+        if not ip_address and profile is not None:
+            addresses = {p.address for p in profile.ports.values() if p.kind == 'EN' and p.address}
+            if len(addresses) == 1:
+                ip_address = addresses.pop()
+        elif not ip_address and slot:
             ip_address = self._ip_from_data_collection(slot)
 
         # For modules that own a remote backplane (e.g. remote chassis EN2T), the Output
@@ -1721,7 +1741,9 @@ class ModuleBuilder(L5xElementBuilder):
         comm_method: Union[str, None] = None
         connections: List[Tuple[str, str, str]] = []
         extended_properties = ""
-        if slot or ip_address:
+        if profile is not None:
+            comm_method, extended_properties = profile.method, profile.properties
+        elif slot or ip_address:
             comm_method, extended_properties = self._comms_from_data_collection(
                 slot, ip_address
             )
@@ -1781,6 +1803,10 @@ class ModuleBuilder(L5xElementBuilder):
             )
         except ValueError as exc:
             module._safety_network_problem = str(exc)
+        module._physical_profile = profile
+        module._profile_problem = profile_problem
+        if profile is not None:
+            module._owned_profile_ports = {i: (p.kind, p.address, p.size) for i,p in profile.ports.items()}
         return module
 
 
@@ -3220,11 +3246,13 @@ class ControllerBuilder(L5xElementBuilder):
                 name = '?' if db_name.startswith('$') and db_name.endswith('$') else db_name
                 sources.append((name, mod_oid, parsed, metadata))
 
+            from acd.l5x.module_profile import profile_records
+            owned_profiles = profile_records(self._cur, self._object_id)
             modid_to_name = parent_names([(name, parsed) for name, _, parsed, _ in sources])
             modules = []
             for name, mod_oid, parsed, metadata in sources:
                 builder = ModuleBuilder(self._cur, mod_oid, modid_to_name,
-                                        _catalog_table=self._catalog_table)
+                                        _catalog_table=self._catalog_table, _profile_records=owned_profiles)
                 try:
                     modules.append(builder.build_from_descriptor(name, parsed, metadata))
                 except ModuleDescriptorError as exc:
@@ -3320,6 +3348,14 @@ class ControllerBuilder(L5xElementBuilder):
         )
         # Diagnostics: controller-scoped tags that could not be faithfully
         # reconstructed (see the tag loop above). Empty when everything parsed.
+        from acd.l5x.module_profile import associate_ports
+        associate_ports(controller.modules)
+        if len(modules) > 1 and all(getattr(m, '_physical_profile', None) for m in modules):
+            from acd.l5x.module_order import order_modules
+            try:
+                controller.modules = order_modules(modules)
+            except ValueError as exc:
+                module_issues.append(dict(code='module-order', owner=controller_name, reason=str(exc)))
         controller._module_issues = module_issues
         controller._skipped_tags = skipped_tags
         from acd.l5x.controller_fields import description_xml, topology
@@ -3338,6 +3374,7 @@ class ControllerBuilder(L5xElementBuilder):
 @dataclass
 class ProjectBuilder:
     quick_info_filename: PathLike
+    controller: Optional[Controller] = None
 
     def build(self) -> RSLogix5000Content:
         element = ET.parse(self.quick_info_filename)
@@ -3391,9 +3428,12 @@ class ProjectBuilder:
         export_options = (
             "NoRawData L5KData DecoratedData ForceProtectedEncoding AllProjDocTrans"
         )
+        if self.controller is not None:
+            from acd.l5x.controller_fields import apply_controller_slot
+            apply_controller_slot(rslogix_content_element, self.controller)
         return RSLogix5000Content(
             target_name,
-            None,
+            self.controller,
             schema_revision,
             software_revision,
             target_name,

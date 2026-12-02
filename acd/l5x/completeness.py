@@ -97,6 +97,11 @@ def assess(project):
             add('module-inhibition', module.name, 'Unsupported module inhibition layout')
         if hasattr(module, '_build_ports_xml'):
             module._build_ports_xml()  # Discover missing configured sizes before writing.
+        if getattr(module, '_profile_problem', None):
+            add('module-profile', module.name, module._profile_problem)
+        if getattr(getattr(module, '_physical_profile', None), 'bounded_prefix', False):
+            add('module-profile-boundary', module.name,
+                'Complete child elements recovered; enclosing XML delimiter is outside the supplied value')
         if module.catalog_number.startswith('CIP-') or not module.catalog_number:
             add('catalog', module.name, 'Module catalog identity is unresolved')
         if not getattr(module, '_ekey_state', None):
