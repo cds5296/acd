@@ -107,6 +107,18 @@ class STDecoder:
             number += 1
         return lines, issues
 
+    def decode_condition_index(self, owner, index):
+        if (index in self._duplicates or owner in self._duplicates
+                or index not in self._children.get(owner, ())):
+            raise ValueError('Missing or ambiguous condition index')
+        ids = self._index(index)
+        if ids is None or any(i in self._duplicates for i in ids):
+            raise ValueError('Invalid or ambiguous condition line identity')
+        lines, issues = self._decode_index(index, ids)
+        if issues:
+            raise ValueError('Incomplete condition source or unresolved operand')
+        return lines
+
     def decode_numbered(self, routine_id):
         """Return numbered lines, or None for an unreadable routine.
 

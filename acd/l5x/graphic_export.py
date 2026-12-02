@@ -1,4 +1,6 @@
 """Write source-owned graph objects using routine-local Studio XML IDs."""
+import struct
+
 from acd.l5x.elements import _XML_ILLEGAL_RE, _escape_xml_attr
 from acd.l5x.fbd_graph import inspect
 
@@ -72,14 +74,22 @@ def fbd_xml(cursor, routine_id):
     return element("FBDContent", {}, sheets)
 
 
-def attach_graphs(cursor, controller):
+def attach_graphs(cursor, controller, decoder_factory):
     for owner in [*controller.programs, *controller.aois]:
         for routine in owner.routines:
+            if routine.type == "SFC":
+                from acd.l5x.sfc_graph import chart_xml
+                try:
+                    routine._graph_xml = chart_xml(cursor, routine._object_id, decoder_factory)
+                    routine._graph_issue = ("SFC paper settings, initial-step and expression flags, "
+                                            "action/display settings and link visibility remain unverified")
+                except (ValueError, EOFError, struct.error) as exc:
+                    routine._graph_issue = str(exc)
             if routine.type != "FBD":
                 continue
             try:
                 routine._graph_xml = fbd_xml(cursor, routine._object_id)
                 routine._graph_issue = ("FBD sheet settings, description visibility, box widths "
                                         "and explicit execution-order settings remain unverified")
-            except (ValueError, EOFError) as exc:
+            except (ValueError, EOFError, struct.error) as exc:
                 routine._graph_issue = str(exc)

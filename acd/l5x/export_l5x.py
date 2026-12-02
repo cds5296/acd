@@ -248,7 +248,7 @@ class ExportL5x:
             materialize_map(self._controller, self._cur)
             self._populate_st()
             from acd.l5x.graphic_export import attach_graphs
-            attach_graphs(self._cur, self._controller)
+            attach_graphs(self._cur, self._controller, self.st_decoder)
         return self._controller
 
     def _populate_st(self):
