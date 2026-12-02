@@ -191,7 +191,8 @@ class ExportL5x:
         name_lookup = {oid: t[2] for oid, t in comps_by_id.items()}
         self._id_to_name: Dict[int, str] = name_lookup
         from acd.l5x.module_references import resolve
-        self._module_reference_issues = resolve(self._cur, name_lookup)
+        self._direct_io_modules = {}
+        self._module_reference_issues = resolve(self._cur, name_lookup, self._direct_io_modules)
 
         # SbRegion (rungs) is read BEFORE the Region Map. populate_region_map's
         # fallback path (see _parse_region_map) needs the set of real rung

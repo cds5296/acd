@@ -45,19 +45,27 @@ class STDecoder:
         self._records = {}
         self._children = defaultdict(list)
         self._duplicates = set()
+        self._parents = {}
         for oid, parent, raw in cur.fetchall():
             if oid in self._records:
                 self._duplicates.add(oid)
             self._records[oid] = bytes(raw)
             self._children[parent].append(oid)
+            self._parents[oid] = parent
 
         cur.execute("SELECT object_id, parent_id, comp_name, record FROM comps")
         self._comps = {oid: (parent, name, bytes(raw))
                        for oid, parent, name, raw in cur.fetchall()}
         self._names = dict(exporter._id_to_name)
         self._bad_references = getattr(exporter, '_module_reference_issues', None)
-        if self._bad_references is None:
-            self._bad_references = resolve(cur, self._names)
+        self._modules = getattr(exporter, '_direct_io_modules', None)
+        if self._modules is None or self._bad_references is None:
+            self._modules = {}
+            self._bad_references = resolve(cur, self._names, self._modules)
+        self._controllers = {owner for owner, _ in self._modules.values()}
+        self._conflicts = set()
+        if cur.execute("SELECT 1 FROM sqlite_temp_master WHERE name='ambiguous_operand_ids'").fetchone():
+            self._conflicts.update(oid for oid, in cur.execute("SELECT object_id FROM ambiguous_operand_ids"))
         self.diagnostics = {}
         self._cache = {}
 
@@ -75,8 +83,41 @@ class STDecoder:
         return [struct.unpack_from("<I", raw, pos)[0]
                 for pos in range(26, len(raw), 4)]
 
+    def _source_controller(self, oid):
+        seen = set()
+        while oid and oid not in seen and oid not in self._duplicates:
+            if oid in self._controllers:
+                return oid
+            seen.add(oid)
+            if oid in self._parents:
+                parent = self._parents[oid]
+                if oid in self._comps and self._comps[oid][0] != parent:
+                    break
+            elif oid in self._comps:
+                parent = self._comps[oid][0]
+            else:
+                break
+            oid = parent
+        return None
+
+    def _io_carrier(self, reference, controller):
+        parent, name, raw = self._comps[reference]
+        match = re.fullmatch(r'&([0-9a-fA-F]{8})(:(?:[0-9]+:)?[IO])', name)
+        if not match or len(raw) < 82 or struct.unpack_from('<HH', raw, 8) != (63, 0x6b):
+            return None
+        target = int(match[1], 16)
+        collection = self._comps.get(parent)
+        module = self._modules.get(target)
+        if (reference in self._conflicts or parent in self._conflicts or target in self._conflicts
+                or struct.unpack_from('<I', raw, 70)[0] != reference
+                or not collection or collection[:2] != (controller, 'RxTagCollection')
+                or not module or module[0] != controller):
+            return None
+        return module[1] + match[2]
+
     def _decode_index(self, index, ids):
         lines, issues, seen = [], [], set()
+        controller = self._source_controller(index)
         number = 0
         for oid in ids:
             # Repeated references to one source object are compiler artifacts;
@@ -93,13 +134,16 @@ class STDecoder:
 
                 def resolve(match):
                     reference = int(match[1], 16)
-                    if reference not in self._names:
+                    name = self._names.get(reference)
+                    if name and name.startswith('&') and reference in self._comps:
+                        name = self._io_carrier(reference, controller)
+                    if not name:
                         issues.append(dict(line_number=number, record_id=oid,
                                            reference_id=reference,
                                            reason=self._bad_references.get(
                                                reference, "unresolved ST object reference")))
                         return match[0]
-                    return self._names[reference]
+                    return name
 
                 lines.append((number, _REFERENCE.sub(resolve, text)))
             except (ValueError, UnicodeError) as exc:

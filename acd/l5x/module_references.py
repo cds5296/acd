@@ -16,7 +16,7 @@ def _one_oid(values):
     return None
 
 
-def resolve(cur, names):
+def resolve(cur, names, direct_modules=None):
     columns = {row[1] for row in cur.execute("PRAGMA table_info(comps)")}
     query = "SELECT object_id,parent_id,comp_name,record FROM comps"
     if "record_type" in columns:
@@ -61,6 +61,8 @@ def resolve(cur, names):
         if (module and module[0] == owner and (not candidates or candidates == [target])
                 and (not module[2] or _one_oid(module[2]) == oid)):
             names[oid] = module[1]
+            if direct_modules is not None and _one_oid(module[2]) == oid:
+                direct_modules[target] = (owner, module[1])
         else:
             names.pop(oid, None)
             issues[oid] = "Unresolved typed module-reference target"
