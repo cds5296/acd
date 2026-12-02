@@ -207,7 +207,18 @@ class ExportL5x:
             "Getting records from ACD Comments file and storing in sqllite database"
         )
         comments_db = DbExtract(os.path.join(self._temp_dir, "Comments.Dat")).read()
-        comment_tuples = [t for record in comments_db.records.record if (t := CommentsRecord.parse(record)) is not None]
+        from acd.l5x.graph_paper import paper_record
+        self._graph_paper = {}
+        comment_tuples = []
+        for record in comments_db.records.record:
+            setting = paper_record(record)
+            if setting is not None:
+                identifier, name, value = setting
+                self._graph_paper.setdefault(identifier, []).append((name, value))
+                continue
+            comment = CommentsRecord.parse(record)
+            if comment is not None:
+                comment_tuples.append(comment)
         self._cur.executemany("INSERT INTO comments VALUES (?,?,?,?,?,?,?,?,?)", comment_tuples)
         self._db.commit()
 
@@ -248,7 +259,7 @@ class ExportL5x:
             materialize_map(self._controller, self._cur)
             self._populate_st()
             from acd.l5x.graphic_export import attach_graphs
-            attach_graphs(self._cur, self._controller, self.st_decoder)
+            attach_graphs(self._cur, self._controller, self.st_decoder, self._graph_paper)
         return self._controller
 
     def _populate_st(self):

@@ -17,6 +17,7 @@ def test_fbd_sheets_nodes_pins_and_wire_order(tmp_path, layout):
     path = ".//Routine[@Name='FBDRoutine']/FBDContent"
     actual = ET.parse(output).find(path)
     native = ET.parse(FIXTURE.with_suffix(".L5X")).find(path)
+    assert actual.attrib == native.attrib
     assert [s.attrib for s in actual] == [s.attrib for s in native]
     for sheet, expected in zip(actual, native):
         assert [n.tag for n in sheet] == [n.tag for n in expected]
@@ -65,7 +66,7 @@ def test_sfc_transition_and_direction_match_native(tmp_path, layout):
     actual = ET.parse(output).find(".//SFCContent")
     expected = ET.parse(FIXTURE.with_suffix(".L5X")).find(".//SFCContent")
     assert actual is not None
-    assert actual.attrib == {k: v for k, v in expected.attrib.items() if k.endswith("Name")}
+    assert actual.attrib == expected.attrib
     assert [node.tag for node in actual] == [node.tag for node in expected]
     for node, reference in zip(actual, expected):
         fields = ("FromID", "ToID") if node.tag == "DirectedLink" else (

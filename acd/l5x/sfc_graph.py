@@ -102,7 +102,7 @@ def routine_names(cur, routine):
     return {}
 
 
-def chart_xml(cur, routine, factory):
+def chart_xml(cur, routine, factory, paper):
     from acd.l5x.graphic_export import cdata, element, ordered
     sheets = inspect_chart(cur, routine, factory)
     if len(sheets) != 1:
@@ -124,4 +124,4 @@ def chart_xml(cur, routine, factory):
     for link in ordered(sheet["links"]):
         content.append(element("DirectedLink", dict(FromID=ids[link["source"]],
                                                     ToID=ids[link["destination"]])))
-    return element("SFCContent", routine_names(cur, routine), content or None)
+    return element("SFCContent", {**paper, **routine_names(cur, routine)}, content or None)
