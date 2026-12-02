@@ -118,6 +118,9 @@ def attach_defaults(controller, cursor, encoder, comps_path):
     roots = cursor.execute('SELECT object_id FROM comps WHERE parent_id=0 AND record_type=256').fetchall()
     table = templates(cursor, roots[0][0], encoder.layouts, comps_path) if len(roots) == 1 else {}
     for aoi in controller.aois:
+        # A protected definition has no readable declarations to receive defaults.
+        if aoi.parameters is None or aoi.local_tags is None:
+            continue
         layout = encoder.layouts.get(aoi.name.upper())
         candidates = table.get(aoi.name, ())
         if len(candidates) != 1 or layout is None:
