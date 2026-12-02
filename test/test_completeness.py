@@ -23,13 +23,15 @@ def test_strict_export_fails_before_output(tmp_path):
 
 
 def test_linked_tag_metadata_is_reported_without_invented_configuration(monkeypatch):
-    from unittest.mock import Mock
+    import sqlite3
     from acd.l5x.completeness import source_issues
-    cursor = Mock()
+    db = sqlite3.connect(':memory:')
+    cursor = db.cursor()
+    cursor.execute('CREATE TABLE comps(object_id, record_type, record)')
     import struct
     raw = bytearray(82)
     struct.pack_into('<I', raw, 74, len(raw)-74)
-    cursor.execute.return_value.fetchone.return_value = (raw,)
+    cursor.execute('INSERT INTO comps VALUES (17, 256, ?)', (raw,))
     parsed = N(cip_type=0x6B, extended_records=[N(attribute_id=0x6B, value=bytes(4)),
                                 N(attribute_id=0x66, value=b'\xff'*4)])
     monkeypatch.setattr('acd.record.rx.RxGeneric.from_bytes', lambda raw: parsed)
@@ -38,6 +40,12 @@ def test_linked_tag_metadata_is_reported_without_invented_configuration(monkeypa
     assert len(issues) == 1
     assert issues[0]['code'] == 'linked-tag-configuration'
     assert issues[0]['object_id'] == 17
+    assert controller.tags[0].tag_type == 'Base'
+    cursor.execute('INSERT INTO comps VALUES (17, 256, ?)', (raw,))
+    assert [issue['code'] for issue in source_issues(cursor, controller)] == ['ambiguous-tag-metadata']
+    cursor.execute('UPDATE comps SET record_type=512 WHERE rowid=2')
+    assert source_issues(cursor, controller) == issues
+    db.close()
 
 
 def test_bus_gap_is_discovered_before_writing_and_source_codes_are_retained():
