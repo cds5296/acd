@@ -1,6 +1,7 @@
 """Module configuration from the controller-scoped modern module reference."""
 import struct
 from acd.record.rx import RxGeneric
+from acd.l5x.l5k_format import wrap_data
 from acd.l5x.connection_fields import io_access
 
 
@@ -34,7 +35,8 @@ def integer_config(fields):
         raise ValueError('Unsupported module ConfigData storage type or extent')
     size=config_size(raw)
     value=','.join(str(x[0]) for x in struct.iter_unpack('<i',raw))
-    return f'<ConfigData ConfigSize="{size}"><Data Format="L5K"><![CDATA[[{value}]]]></Data></ConfigData>'
+    literal = wrap_data(f'[{value}]')
+    return f'<ConfigData ConfigSize="{size}"><Data Format="L5K"><![CDATA[{literal}]]></Data></ConfigData>'
 
 
 def target(cur,root,oid):
@@ -150,4 +152,5 @@ def config_script(metadata, instances):
             or struct.unpack('<IIII',shape)!=(len(data),0,0,1)):
         raise ValueError('Unsupported configuration script storage type or extent')
     values = ','.join(str(x[0]) for x in struct.iter_unpack('b',data))
-    return f'<ConfigScript Size="{len(data)}">\n<Data Format="L5K"><![CDATA[[{values}]]]></Data>\n</ConfigScript>'
+    literal = wrap_data(f'[{values}]')
+    return f'<ConfigScript Size="{len(data)}">\n<Data Format="L5K"><![CDATA[{literal}]]></Data>\n</ConfigScript>'
