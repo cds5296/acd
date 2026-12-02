@@ -197,6 +197,7 @@ class ExportL5x:
         log.info(
             "Getting records from ACD Region Map file and storing in sqllite database"
         )
+        self._region_map_issues = []
         self.populate_region_map()
 
         # Now that `rungs` (and its on-disk insertion order) and `region_map`
@@ -347,6 +348,7 @@ class ExportL5x:
             location = '/'.join(owners[0]) if len(owners) == 1 else 'SbRegion'
             project._rung_read_issues.append(dict(code='unreadable-rung', object_id=oid, owner=location,
                                                   reason='Rung text is not readable UTF-16'))
+        project._region_map_issues = list(self._region_map_issues)
         project._st_diagnostics = list(self._st_diagnostics)
         project._raw_files = self._raw_files
         project._file_order = self._file_order
@@ -460,6 +462,12 @@ class ExportL5x:
             self._cur.executemany("INSERT INTO region_map VALUES (?, ?, ?, ?, ?)", resolved)
             self._db.commit()
         for parent_id, unknown, seq, n_candidates in unresolved:
+            if not n_candidates:
+                # No unclaimed rung exists in the input to associate with this row.
+                continue
+            self._region_map_issues.append(dict(code='region-map', object_id=parent_id, rung_number=seq,
+                                                owner=self._id_to_name.get(parent_id, str(parent_id)),
+                                                reason=f'{n_candidates} competing rung identities'))
             log.warning(
                 f"Could not recover truncated Region Map entry for routine {parent_id}, "
                 f"seq {seq} ({n_candidates} ambiguous candidates) -- that rung will be "

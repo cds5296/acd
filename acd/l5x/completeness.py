@@ -119,6 +119,8 @@ def assess(project):
                 issues.append(dict(issue, owner=owner.name + '/' + routine.name))
             if getattr(routine, '_read_problem', None):
                 add('unreadable-aoi-routine' if scope == 'AOI' else 'unreadable-routine', owner.name + '/' + routine.name, routine._read_problem)
+            if getattr(routine, '_type_problem', None):
+                add('inferred-routine-type', owner.name + '/' + routine.name, routine._type_problem)
             if routine.type not in ('RLL', 'ST'):
                 add('routine-body', owner.name + '/' + routine.name, getattr(routine, '_graph_issue', 'Unsupported executable routine type ' + routine.type))
             for number, text in enumerate(routine.rungs):
@@ -130,6 +132,12 @@ def assess(project):
     issues.extend(getattr(controller, '_visibility_issues', ()))
     issues.extend(getattr(controller, '_task_issues', []))
     issues.extend(getattr(project, '_rung_read_issues', []))
+    issues.extend(getattr(controller, '_declaration_issues', ()))
+    issues.extend(getattr(project, '_region_map_issues', ()))
+    for obj in [controller] + list(controller.programs):
+        for tag in obj.tags:
+            if getattr(tag, '_link_problem', None):
+                add('linked-tag-configuration', obj.name + '/' + tag.name, tag._link_problem)
     issues.extend(getattr(controller, '_module_issues', []))
     for module in controller.modules:
         if getattr(module, 'inhibited', False) is None:
