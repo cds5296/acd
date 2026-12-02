@@ -110,7 +110,10 @@ def assess(project):
                         if isinstance(entry, dict) and entry.get('code') == 'module-reference'}
     owners = [('Program', p) for p in controller.programs] + [('AOI', a) for a in controller.aois]
     for scope, owner in owners:
+        issues.extend(getattr(owner, '_documentation_issues', ()))
         for routine in owner.routines:
+            for issue in getattr(routine, '_documentation_issues', ()):
+                issues.append(dict(issue, owner=owner.name + '/' + routine.name))
             if routine.type not in ('RLL', 'ST'):
                 add('routine-body', owner.name + '/' + routine.name, getattr(routine, '_graph_issue', 'Unsupported executable routine type ' + routine.type))
             for number, text in enumerate(routine.rungs):
