@@ -24,3 +24,10 @@ def test_point_guard_series_requires_named_product_and_known_revision():
         assert resolve(element, 'PointIO', (1, 35, 123), (3, 1)) is None
         assert resolve(element, 'EN', (1, 35, 123), (2, 1)) is None
 
+
+def test_documented_port_and_revision_select_the_adapter_series():
+    adapter = '<CatNum>1734-AENTR</CatNum>'
+    for revision, expected in [((5, 1), 'B'), ((5, 15), 'B'), ((6, 12), 'C')]:
+        assert resolve(adapter, 'PointIO', (1, 12, 1), revision) == '1734-AENTR/' + expected
+    assert resolve(adapter, 'PointIO', (1, 12, 1), (6, 1)) is None
+    assert resolve(adapter, 'PointIO', (2, 12, 1), (5, 1)) is None
