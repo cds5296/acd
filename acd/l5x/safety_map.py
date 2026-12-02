@@ -67,5 +67,5 @@ def materialize(controller, cur):
     controller._safety_map_pairs = pairs
     controller._safety_map_issues = issues
     if pairs:
-        text = ', '.join(escape(a+'='+b) for a,b in pairs)
+        text = ','.join(' ' + escape(a + '=' + b) for a, b in pairs)
         controller._safety_map_xml = '<SafetyInfo><SafetyTagMap>'+text+'</SafetyTagMap></SafetyInfo>'

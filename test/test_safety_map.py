@@ -31,6 +31,13 @@ def test_renamed_task_and_no_signature_still_resolve_map():
     cur.executemany('INSERT INTO nameless VALUES(?,?,?)',[
         (10,3,index([11])),(11,10,pair(5,6))])
     assert read_pairs(cur,1)==([('CompletelyDifferent','SafetyTarget')],[])
+    from types import SimpleNamespace
+    from acd.l5x.safety_map import materialize
+    controller = SimpleNamespace()
+    materialize(controller, cur)
+    assert controller._safety_map_xml == (
+        '<SafetyInfo><SafetyTagMap> CompletelyDifferent=SafetyTarget</SafetyTagMap></SafetyInfo>'
+    )
     cur.execute('UPDATE comps SET record_type=512 WHERE object_id=5')
     pairs,issues=read_pairs(cur,1)
     assert pairs==[] and len(issues)==1
