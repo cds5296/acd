@@ -1894,7 +1894,9 @@ class ModuleBuilder(L5xElementBuilder):
         if r.record_format_version == 166 and len(e1) == 946:
             from acd.l5x.connection_fields import module_connections
             module._source_connections, module._connection_issues, module._linked_descriptors = module_connections(
-                self._cur, self._object_id, name, self._connection_symbols)
+                self._cur, self._object_id, name, self._connection_symbols,
+                generic_ethernet=((vendor, product_type, product_code, major, minor) == (1, 0, 18, 1, 1)
+                                  and profile is not None and profile.method == '536870913'))
             module._config_reference = [bytes(a.value) for a in r.extended_records if a.attribute_id == 0x13e]
             if not module._config_reference and getattr(r, '_terminal_config_reference', False):
                 address = struct.unpack_from('<I', e1, 32)[0]

@@ -77,7 +77,19 @@ def ordered_connections(entries, owner, issues):
     return result
 
 
-def module_connections(cursor, oid, name, symbols):
+def generic_output_assemblies(metadata):
+    """Configured assembly instances and byte counts on a revision-41 Output."""
+    if len(metadata) != 793 or struct.unpack_from('<H', metadata)[0] != 6:
+        return {}
+    return {
+        'InputCxnPoint': str(struct.unpack_from('<H', metadata, 6)[0]),
+        'OutputCxnPoint': str(struct.unpack_from('<H', metadata, 20)[0]),
+        'InputSize': str(struct.unpack_from('<I', metadata, 12)[0]),
+        'OutputSize': str(struct.unpack_from('<I', metadata, 26)[0]),
+    }
+
+
+def module_connections(cursor, oid, name, symbols, *, generic_ethernet=False):
     connections, issues, tag_links = [], [], []
     rows = cursor.execute(
         "SELECT c.object_id,c.comp_name,c.record,c.seq_number FROM comps p JOIN comps c ON c.parent_id=p.object_id "
@@ -104,6 +116,8 @@ def module_connections(cursor, oid, name, symbols):
                     raise ValueError('Invalid linked tag object ID')
                 tag_links.append((int.from_bytes(link, 'little'), oid, name, metadata))
                 continue
+            if generic_ethernet and len(rows) == 1:
+                attrs.update(generic_output_assemblies(metadata))
             tag_ids = {}
             for key, role in ((0x190, 'InputTag'), (0x191, 'OutputTag')):
                 if key in fields:

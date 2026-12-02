@@ -21,3 +21,20 @@ def test_endpoint_suffix_is_from_the_linked_module_and_correct_direction():
     assert endpoint_suffix('&0000000A:I1',10,'InputTag') == 'I1'
     assert endpoint_suffix('&0000000A:I1',10,'OutputTag') is None
     assert endpoint_suffix('&0000000A:I1',11,'InputTag') is None
+
+
+def test_generic_output_points_and_sizes_use_separate_fields():
+    from acd.l5x.connection_fields import generic_output_assemblies
+
+    record = bytearray(793)
+    struct.pack_into('<H', record, 0, 6)
+    struct.pack_into('<H', record, 6, 123)
+    struct.pack_into('<I', record, 12, 70000)
+    struct.pack_into('<H', record, 20, 234)
+    assert generic_output_assemblies(record) == {
+        'InputCxnPoint': '123', 'OutputCxnPoint': '234',
+        'InputSize': '70000', 'OutputSize': '0',
+    }
+    assert generic_output_assemblies(record[:-1]) == {}
+    record[0] = 5
+    assert generic_output_assemblies(record) == {}
