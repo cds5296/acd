@@ -2058,7 +2058,7 @@ class TagBuilder(L5xElementBuilder):
 
     def _build_tag(self) -> Tag:
         self._cur.execute(
-            "SELECT comp_name, object_id, parent_id, record FROM comps WHERE object_id="
+            "SELECT comp_name, object_id, parent_id, record, record_type FROM comps WHERE object_id="
             + str(self._object_id)
         )
         results = self._cur.fetchall()
@@ -2227,7 +2227,20 @@ class TagBuilder(L5xElementBuilder):
             data_type_results = self._cur.fetchall()
             data_type = data_type_results[0][0] if data_type_results else ""
 
-        radix = radix_enum(raw_radix)
+        from acd.l5x.ordinary_constant import ordinary_constant
+        try:
+            # A backing record may name a different logical declaration. Its
+            # flags must not be attached to that declaration by name alone.
+            declared = (ordinary_constant(r, raw_rec, results[0][4], data_type)
+                        if name == results[0][0] else None)
+            constant_issue = None
+        except ValueError as exc:
+            constant = declared = None
+            constant_issue = str(exc)
+        if declared is not None:
+            constant = declared
+
+        radix = radix_enum(raw_radix) if raw_radix else None
         dim_parts = []
         if r.main_record.dimension_1 != 0:
             dim_parts.append(str(r.main_record.dimension_1))
@@ -2236,7 +2249,7 @@ class TagBuilder(L5xElementBuilder):
         if r.main_record.dimension_3 != 0:
             dim_parts.append(str(r.main_record.dimension_3))
         dimensions = ",".join(dim_parts) if dim_parts else None
-        return Tag(
+        tag = Tag(
             name,
             name,
             "Base",
@@ -2248,6 +2261,13 @@ class TagBuilder(L5xElementBuilder):
             r.main_record.data_table_instance,
             comment_results,
         )
+        fields = [a for a in r.extended_records if a.attribute_id == 1]
+        tag._verified_controller_class_layout = (
+            r.cip_type == 0x6B and r.record_format_version == 63
+            and name == results[0][0] and len(fields) == 1 and len(fields[0].value) == 590
+        )
+        tag._constant_issue = constant_issue
+        return tag
 
 
 def _aoi_tag_usage_flags(ext01: bytes) -> int:
@@ -3004,6 +3024,7 @@ class ControllerBuilder(L5xElementBuilder):
         if len(results) != 1:
             raise Exception("Does not contain exactly one root controller node")
 
+        root_id = results[0][1]
         from acd.l5x.comm_path import read_controller_record
         r = read_controller_record(results[0][4], results[0][0])
         self._cur.execute(
@@ -3368,6 +3389,8 @@ class ControllerBuilder(L5xElementBuilder):
         except ValueError as exc:
             controller._metadata_problems.append(str(exc))
             log.warning("Controller {}: {}", controller_name, exc)
+        from acd.l5x.tag_classes import apply_controller_classes
+        apply_controller_classes(controller, self._cur, root_id)
         return controller
 
 

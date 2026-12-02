@@ -68,6 +68,8 @@ def assess(project):
                 problem = getattr(tag, '_value_problem', None)
                 if problem or not (getattr(tag, '_value_xml', '') or getattr(tag, '_source_value_xml', '')):
                     add('tag-value', owner.name + '/' + tag.name, problem or 'Source value is not decoded')
+            if getattr(tag, '_constant_issue', None):
+                add('tag-constant', owner.name + '/' + tag.name, tag._constant_issue)
     for entry in getattr(controller, '_annotation_problems', []):
         issues.append(dict(code='tag-annotation', owner=controller.name, reason=entry[0], source=entry[1:]))
     for aoi in controller.aois:
