@@ -227,6 +227,7 @@ class ExportL5x:
         from acd.l5x.graph_paper import paper_record
         self._graph_paper = {}
         comment_tuples = []
+        member_properties = []
         for record in comments_db.records.record:
             setting = paper_record(record)
             if setting is not None:
@@ -235,8 +236,17 @@ class ExportL5x:
                 continue
             comment = CommentsRecord.parse(record)
             if comment is not None:
-                comment_tuples.append(comment)
-        self._cur.executemany("INSERT INTO comments VALUES (?,?,?,?,?,?,?,?,?)", comment_tuples)
+                prop = CommentsRecord.member_property(record, comment)
+                if prop is None or prop == 0x100:
+                    comment_tuples.append(comment)
+                else:
+                    member_properties.append((prop, comment))
+        insert_comment = "INSERT INTO comments VALUES (?,?,?,?,?,?,?,?,?)"
+        self._cur.executemany(insert_comment, comment_tuples)
+        self._member_property_rows = {}
+        for prop, comment in member_properties:
+            self._cur.execute(insert_comment, comment)
+            self._member_property_rows[self._cur.lastrowid] = prop
         self._db.commit()
 
         log.info(
@@ -270,7 +280,7 @@ class ExportL5x:
             self._controller._visibility_issues = compare_program_index(
                 self._controller, Path(self._temp_dir) / 'TagInfo.XML')
             materialize(self._controller, self._cur)
-            materialize_annotations(self._controller, self._cur)
+            materialize_annotations(self._controller, self._cur, self._member_property_rows)
             from acd.l5x.values import attach_values, load_layouts
             self._layout_problems = []
             layouts = load_layouts(Path(self._temp_dir) / 'TagInfo.XML', self._layout_problems)

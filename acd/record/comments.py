@@ -20,6 +20,17 @@ class CommentsRecord:
             self._cur.execute("INSERT INTO comments VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", entry)
 
     @staticmethod
+    def member_property(record, entry):
+        # A direct modern member annotation has a property selector before
+        # its counted operand. The selector is independent of the text.
+        if (entry[4] == 11 and entry[5] & 0xffff == 0x6b
+                and re.fullmatch(r'\.![0-9A-Fa-f]{8}', entry[6])):
+            raw = record.record.record_buffer
+            if len(raw) >= 30:
+                return struct.unpack_from('<I', raw, 26)[0]
+        return None
+
+    @staticmethod
     def _parse_udi_body(body: bytes) -> Optional[tuple]:
         """Parse a UDI (type-12) fafa record body.
 

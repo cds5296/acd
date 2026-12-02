@@ -12,11 +12,11 @@ _CONTAINERS = frozenset("""
     RSLogix5000Content Controller DataTypes Modules Module Ports Port Programs Program
     Routines Routine Tasks Task ScheduledPrograms Tags AddOnInstructionDefinitions
     AddOnInstructionDefinition Parameters LocalTags Members DataType RLLContent STContent
-    Tag Comments FBDContent Sheet SFCContent Condition
+    Tag Comments EngineeringUnits FBDContent Sheet SFCContent Condition
 """.split())
 
 
-_CDATA_FIELDS = frozenset(('Description', 'Data', 'DefaultData', 'DataValueMember', 'Comment',
+_CDATA_FIELDS = frozenset(('Description', 'Data', 'DefaultData', 'DataValueMember', 'Comment', 'EngineeringUnit',
                           'Text', 'Line', 'RevisionNote', 'AdditionalHelpText'))
 
 

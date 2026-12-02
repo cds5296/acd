@@ -67,21 +67,25 @@ def cdata(text):
     return '<![CDATA[' + text.replace('\r\n', '\n').replace(']]>', ']]]]><![CDATA[>').replace('\r', ']]>&#13;<![CDATA[') + ']]>'
 
 
-def comments_xml(tag):
+def operand_list_xml(tag, entries, collection, item):
     from acd.l5x.elements import _escape_xml_attr
     mapping = getattr(tag, '_hex_member_map', {})
     rows = []
-    for ref, text in tag._comments:
+    for ref, text in entries:
         target = operand(ref, mapping)
         if target is not None and text:
             rows.append((sort_key(ref, target, mapping), target, text))
     rows.sort(key=lambda row: row[0])
     if not rows:
         return ''
-    return '<Comments>' + ''.join(
-        '<Comment Operand="' + _escape_xml_attr(target) + '">' + cdata(tag._sanitize_xml_text(text)) + '</Comment>'
+    return f'<{collection}>' + ''.join(
+        f'<{item} Operand="' + _escape_xml_attr(target) + '">' + cdata(tag._sanitize_xml_text(text)) + f'</{item}>'
         for _, target, text in rows
-    ) + '</Comments>'
+    ) + f'</{collection}>'
+
+
+def comments_xml(tag):
+    return operand_list_xml(tag, tag._comments, 'Comments', 'Comment')
 
 
 def annotation_xml(tag):
@@ -89,11 +93,13 @@ def annotation_xml(tag):
     description = ''
     if len(descriptions) == 1:
         description = '<Description>\n' + cdata(tag._sanitize_xml_text(descriptions.pop())) + '\n</Description>'
-    return description + comments_xml(tag)
+    units = operand_list_xml(tag, getattr(tag, '_engineering_units', ()), 'EngineeringUnits', 'EngineeringUnit')
+    return description + comments_xml(tag) + units
 
 
-def materialize(controller, cur):
+def materialize(controller, cur, property_rows=None):
     from acd.l5x.connection_fields import route_io_tags
+    property_rows = property_rows or {}
     io_tags = route_io_tags(controller)
     io_ids = {t._source_oid for t in io_tags}
     from acd.l5x.rack_annotations import route_rack_tags
@@ -116,6 +122,7 @@ def materialize(controller, cur):
         tags = [*owner.tags, *io_tags, *rack_tags] if owner is controller else owner.tags
         for tag in tags:
             tag._comments = []
+            tag._engineering_units = []
             tag._hex_member_map = mapping
             if tag._l5x_exclude and tag._source_oid not in internal_ids:
                 continue
@@ -160,6 +167,7 @@ def materialize(controller, cur):
                 claims[row[0]].append(tag)
 
     descriptions = defaultdict(list)
+    units = defaultdict(list)
     for rowid, seq, parent, member, ref, text, kind in rows:
         targets = claims.get(rowid, ())
         if len(targets) != 1:
@@ -176,8 +184,19 @@ def materialize(controller, cur):
                 problems.append(('missing operand', seq, parent, member, ref))
         elif operand(ref, mapping) is None:
             problems.append(('unresolved member', seq, parent, member, ref))
+        elif rowid in property_rows:
+            if property_rows[rowid] == 0x500 and tag._source_oid in io_ids:
+                units[tag._source_oid, operand(ref, mapping)].append((tag, ref, text))
+            else:
+                problems.append(('unsupported member property or owner', seq, parent, member, ref))
         else:
             tag._comments.append((ref, text))
+    for (oid, target), candidates in units.items():
+        if len(candidates) == 1:
+            tag, ref, text = candidates[0]
+            tag._engineering_units.append((ref, text))
+        else:
+            problems.append(('ambiguous engineering unit', oid, target))
     for oid, candidates in descriptions.items():
         texts = {text.replace('\r\n', '\n') for _, _, text in candidates}
         if len(texts) == 1:
