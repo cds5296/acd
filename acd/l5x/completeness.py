@@ -108,6 +108,9 @@ def assess(project):
     reference_errors = {entry['object_id']: entry['reason']
                         for entry in getattr(project, '_reference_diagnostics', [])
                         if isinstance(entry, dict) and entry.get('code') == 'module-reference'}
+    for program in controller.programs:
+        if getattr(program, '_descriptor_problem', None):
+            add('program-settings', program.name, program._descriptor_problem)
     owners = [('Program', p) for p in controller.programs] + [('AOI', a) for a in controller.aois]
     for scope, owner in owners:
         issues.extend(getattr(owner, '_documentation_issues', ()))
