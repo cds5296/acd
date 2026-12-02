@@ -13,7 +13,7 @@ import xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape, quoteattr
 
 from loguru import logger as log
-from acd.l5x.numeric_values import dimensions as parse_dimensions, source_value
+from acd.l5x.numeric_values import dimensions as parse_dimensions, number_text, real_l5k, source_value
 
 PRIMITIVES = {'BOOL': ('B', 1), 'SINT': ('b', 1), 'INT': ('h', 2), 'DINT': ('i', 4),
               'LINT': ('q', 8), 'USINT': ('B', 1), 'UINT': ('H', 2), 'UDINT': ('I', 4),
@@ -133,7 +133,9 @@ def _escape_byte(value):
 def _real(value, kind):
     if not math.isfinite(value):
         raise UnresolvedValue('non-finite REAL encoding is not yet verified')
-    text = f'{value:.8e}' if kind == 'REAL' else f'{value:.17e}'
+    if kind == 'REAL':
+        return real_l5k(value)
+    text = f'{value:.17e}'
     return re.sub(r'e([+-])(\d+)$', lambda m: 'e' + m[1] + m[2].zfill(3), text)
 
 
@@ -236,7 +238,7 @@ class ValueEncoder:
             if radix not in (None, 'Float'):
                 raise UnresolvedValue(f'Unsupported {kind} display radix: {radix}')
             _real(value, upper)
-            return 'Float', format(value, '.9g' if upper == 'REAL' else '.17g')
+            return 'Float', number_text(value, upper)
         if radix is None:
             radix = 'Decimal'
         if radix not in ('Decimal', 'Hex', 'Binary', 'Octal'):

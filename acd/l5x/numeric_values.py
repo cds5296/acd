@@ -1,4 +1,5 @@
 """Source-backed primitive values, detached from the database before export."""
+from decimal import Decimal, ROUND_HALF_UP
 import itertools
 import math
 import re
@@ -22,12 +23,33 @@ def dimensions(text):
     return tuple(map(int, parts))
 
 
+def decorated_real(value):
+    """Shortest bounded fixed-point spelling that round-trips to this binary32."""
+    if value == 0 and math.copysign(1, value) < 0:
+        return '-0'
+    if abs(value) < 1e9:
+        exact = Decimal.from_float(value)
+        word = struct.pack('<f', value)
+        for places in range(10):
+            rounded = exact.quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP)
+            if struct.pack('<f', float(rounded)) == word:
+                text = format(rounded, 'f')
+                return text if '.' in text else text + '.0'
+    return real_l5k(value)
+
+
 def number_text(value, kind):
     if kind in ('REAL', 'LREAL'):
         if not math.isfinite(value):
             raise ValueError('Nonfinite floating-point value is unsupported')
-        return format(value, '.9g' if kind == 'REAL' else '.17g')
+        return decorated_real(value) if kind == 'REAL' else format(value, '.17g')
     return str(value)
+
+
+def real_l5k(value):
+    # Nine significant digits suffice for a finite IEEE binary32 round trip.
+    mantissa, exponent = f'{value:.8e}'.split('e')
+    return f'{mantissa}e{int(exponent):+04d}'
 
 
 def numeric_xml(kind, dimension_text, raw):
@@ -38,12 +60,13 @@ def numeric_xml(kind, dimension_text, raw):
     width = struct.calcsize('<' + FORMATS[kind])
     if raw is None or len(raw) != count * width:
         raise ValueError('Missing or incorrectly sized primitive value buffer')
-    values = [number_text(item[0], kind) for item in
-              struct.iter_unpack('<' + FORMATS[kind], raw)]
+    numbers = [value for value, in struct.iter_unpack('<' + FORMATS[kind], raw)]
+    values = [number_text(value, kind) for value in numbers]
     if kind == 'BOOL' and any(v not in ('0', '1') for v in values):
         raise ValueError('Invalid BOOL value')
     # L5K stores array elements in one flat sequence; Dimensions carries shape.
-    l5k = '[' + ','.join(values) + ']' if shape else values[0]
+    literals = [real_l5k(value) for value in numbers] if kind == 'REAL' else values
+    l5k = '[' + ','.join(literals) + ']' if shape else literals[0]
     radix = 'Float' if kind in ('REAL', 'LREAL') else 'Decimal'
     if not shape:
         decorated = f'<DataValue DataType="{kind}" Radix="{radix}" Value="{values[0]}"/>'
