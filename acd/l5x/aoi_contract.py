@@ -33,6 +33,15 @@ def execution_word(attributes, key):
     return 'true' if struct.unpack('<I', raw)[0] else 'false'
 
 
+def prescan_setting(attributes, absent_prescan):
+    word = execution_word(attributes, 0x194)
+    if word == 'true':
+        return None if absent_prescan == 'false' else word
+    # A zero word also occurs on enabled definitions with a Prescan routine.
+    # Only a verified collection without that routine establishes false.
+    return absent_prescan
+
+
 def declaration_metadata(record):
     if record.cip_type != 0x338 or record.record_format_version != 63:
         raise ValueError('Unsupported AOI declaration revision or class')

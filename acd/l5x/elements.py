@@ -2961,7 +2961,7 @@ class AoiBuilder(L5xElementBuilder):
             meta = {"created_by": "", "created_date": "", "edited_by": "", "edited_date": "",
                     "software_revision": "", "revision_extension": None}
 
-        from acd.l5x.aoi_contract import absent_scan_modes, execution_word
+        from acd.l5x.aoi_contract import absent_scan_modes, prescan_setting
         parameters: List[Parameter] = []
         local_tags: List[LocalTag] = []
 
@@ -3021,7 +3021,7 @@ class AoiBuilder(L5xElementBuilder):
 
         absent_prescan, postscan, enable_false = absent_scan_modes(
             self._cur, self._object_id, _r_aoi, ('prescan', 'postscan', 'enableinfalse'))
-        prescan = execution_word(exts, 0x194) if 0x194 in exts else absent_prescan
+        prescan = prescan_setting(exts, absent_prescan)
         aoi = AOI(
             name, name, revision,
             meta["revision_extension"],
