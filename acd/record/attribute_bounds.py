@@ -70,9 +70,15 @@ def complete_attributes(raw):
             return None
         attrs.append((key, bytes(raw[position + 8:end])))
         position = end
-    if message and (not attrs or attrs[0][0] != 1 or len(attrs[0][1]) != 354
-                    or attrs[-1][0] not in (0x65, 0x70)):
-        return None
+    if message:
+        if not attrs or attrs[0][0] != 1 or len(attrs[0][1]) != 354:
+            return None
+        if attrs[-1][0] not in (0x65, 0x70):
+            # A second v7 layout puts the one-byte mode after both operands
+            # and the two words. This path still requires explicit counted mode.
+            if ([key for key, _ in attrs] != [1, 0x65, 0x70, 0x66, 0x67, 0x68]
+                    or [len(value) for _, value in attrs[-3:]] != [2, 2, 1]):
+                return None
     if position not in (declared + 74, declared + 78):
         return None
     if len(raw) - position not in (0, 4):
