@@ -4,6 +4,12 @@ from typing import List
 
 from acd.generated.comps.rx_generic import RxGeneric as GeneratedRxGeneric
 
+# Source protection stores a record's attribute block as an encrypted
+# envelope. The envelope starts with this u32 where a plain record has its
+# attribute count (offset 78, right after the 60-byte main record and the
+# length field); the main record before it stays readable.
+ENCRYPTED_ENVELOPE_MAGIC = 0x0AAA96AA
+
 
 @dataclass
 class LegacyAttributeRecord:
@@ -42,6 +48,9 @@ class LegacyMainRecord:
 
 
 class LegacyRxGeneric:
+    # Legacy records are never source-protected.
+    protected = False
+
     def __init__(self, raw: bytes):
         self.is_legacy = True
         self.data_instance_id, self.unique_tag_identifier = struct.unpack_from(
@@ -102,20 +111,44 @@ class LegacyRxGeneric:
         return metadata[2 : 2 + length].decode("utf-8", errors="replace")
 
 
+class CurrentRxGeneric(GeneratedRxGeneric):
+    """The current-layout Rx record, read by the generated parser."""
+
+    # True for a source-protected record: only the header and main record
+    # are readable, and extended_records is empty.
+    protected = False
+
+
 class RxGeneric:
     @staticmethod
-    def from_bytes(raw: bytes):
+    def from_bytes(raw: bytes, allow_protected: bool = False):
+        """Parse an Rx record of either layout.
+
+        A source-protected record raises ValueError unless `allow_protected`
+        is set; then it parses to its header and main record only, with
+        `protected` set.
+        """
         raw = bytes(raw)
+        if len(raw) >= 82:
+            stored_length, count = struct.unpack_from("<II", raw, 74)
+            if count == ENCRYPTED_ENVELOPE_MAGIC:
+                if not allow_protected:
+                    raise ValueError("Rx record is source-protected (encrypted)")
+                # Read the header and main record only (as a record with no
+                # attributes); the attributes are encrypted.
+                parsed = CurrentRxGeneric.from_bytes(raw[:78] + bytes(4))
+                parsed.protected = True
+                return parsed
         from acd.record.attribute_bounds import complete_attributes, counted_layout_enabled
         bounded = complete_attributes(raw) if counted_layout_enabled() else None
         if len(raw) >= 82 and struct.unpack_from("<I", raw, 74)[0] == len(raw) - 74:
-            parsed = GeneratedRxGeneric.from_bytes(raw)
+            parsed = CurrentRxGeneric.from_bytes(raw)
             if bounded is not None:
                 parsed.extended_records = [LegacyAttributeRecord(key, len(value), value)
                                            for key, value in bounded[1]]
             return parsed
         if bounded is not None:
-            parsed = GeneratedRxGeneric.from_bytes(raw[:bounded[0]])
+            parsed = CurrentRxGeneric.from_bytes(raw[:bounded[0]])
             parsed.extended_records = [LegacyAttributeRecord(key, len(value), value)
                                        for key, value in bounded[1]]
             return parsed
@@ -124,7 +157,14 @@ class RxGeneric:
             len(raw) - 24,
         ):
             return LegacyRxGeneric(raw)
-        return GeneratedRxGeneric.from_bytes(raw)
+        return CurrentRxGeneric.from_bytes(raw)
+
+
+def read_definition_record(raw):
+    """Opt into header-only reading solely for an explicitly protected envelope."""
+    if len(raw) >= 82 and struct.unpack_from("<I", raw, 78)[0] == ENCRYPTED_ENVELOPE_MAGIC:
+        return RxGeneric.from_bytes(raw, allow_protected=True)
+    return RxGeneric.from_bytes(raw)
 
 
 def read_reference_record(raw):

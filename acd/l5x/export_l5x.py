@@ -189,7 +189,8 @@ class ExportL5x:
         )
         sb_region_db = DbExtract(os.path.join(self._temp_dir, "SbRegion.Dat")).read()
         self._rung_keys = {}
-        rung_tuples = [t for record in sb_region_db.records.record if (t := SbRegionRecord.parse(record, name_lookup, self._rung_keys)) is not None]
+        self._unreadable_rungs = []
+        rung_tuples = [t for record in sb_region_db.records.record if (t := SbRegionRecord.parse(record, name_lookup, self._rung_keys, self._unreadable_rungs)) is not None]
         self._cur.executemany("INSERT INTO rungs VALUES (?,?,?)", rung_tuples)
         self._db.commit()
 
@@ -208,7 +209,18 @@ class ExportL5x:
             "Getting records from ACD Comments file and storing in sqllite database"
         )
         comments_db = DbExtract(os.path.join(self._temp_dir, "Comments.Dat")).read()
-        comment_tuples = [t for record in comments_db.records.record if (t := CommentsRecord.parse(record)) is not None]
+        from acd.l5x.graph_paper import paper_record
+        self._graph_paper = {}
+        comment_tuples = []
+        for record in comments_db.records.record:
+            setting = paper_record(record)
+            if setting is not None:
+                identifier, name, value = setting
+                self._graph_paper.setdefault(identifier, []).append((name, value))
+                continue
+            comment = CommentsRecord.parse(record)
+            if comment is not None:
+                comment_tuples.append(comment)
         self._cur.executemany("INSERT INTO comments VALUES (?,?,?,?,?,?,?,?,?)", comment_tuples)
         self._db.commit()
 
@@ -239,15 +251,21 @@ class ExportL5x:
             ).build()
             from acd.l5x.numeric_values import materialize
             from acd.l5x.annotations import materialize as materialize_annotations
+            from acd.l5x.tag_visibility import compare_program_index
+            self._controller._visibility_issues = compare_program_index(
+                self._controller, Path(self._temp_dir) / 'TagInfo.XML')
             materialize(self._controller, self._cur)
             materialize_annotations(self._controller, self._cur)
             from acd.l5x.values import attach_values, load_layouts
             self._layout_problems = []
             layouts = load_layouts(Path(self._temp_dir) / 'TagInfo.XML', self._layout_problems)
-            attach_values(self._controller, self._cur, layouts, self._layout_problems)
+            attach_values(self._controller, self._cur, layouts, self._layout_problems,
+                          comps_path=Path(self._temp_dir) / "Comps.Dat")
             from acd.l5x.safety_map import materialize as materialize_map
             materialize_map(self._controller, self._cur)
             self._populate_st()
+            from acd.l5x.graphic_export import attach_graphs
+            attach_graphs(self._cur, self._controller, self.st_decoder, self._graph_paper)
         return self._controller
 
     def _populate_st(self):
@@ -316,10 +334,20 @@ class ExportL5x:
 
     def _build_project(self):
         project = ProjectBuilder(
-            Path(os.path.join(self._temp_dir, "QuickInfo.XML"))
+            Path(os.path.join(self._temp_dir, "QuickInfo.XML")), controller=self.controller
         ).build()
-        project.controller = self.controller
         project.conversion_notes = list(self._st_notes)
+        project._rung_read_issues = []
+        for oid in self._unreadable_rungs:
+            owners = self._cur.execute(
+                "SELECT owner.comp_name, routine.comp_name FROM region_map rm "
+                "JOIN comps routine ON rm.parent_id=routine.object_id "
+                "JOIN comps collection ON routine.parent_id=collection.object_id "
+                "JOIN comps owner ON collection.parent_id=owner.object_id WHERE rm.object_id=?", (oid,)
+            ).fetchall()
+            location = '/'.join(owners[0]) if len(owners) == 1 else 'SbRegion'
+            project._rung_read_issues.append(dict(code='unreadable-rung', object_id=oid, owner=location,
+                                                  reason='Rung text is not readable UTF-16'))
         project._region_map_issues = list(self._region_map_issues)
         project._st_diagnostics = list(self._st_diagnostics)
         project._raw_files = self._raw_files
@@ -471,17 +499,19 @@ class ExportL5x:
         right offset matched 813/827 entries (98%) while every other offset
         matched 0.
 
-        Returns the best offset, or None if nothing scored well enough to
-        trust (caller then falls back to the old fixed-offset guess rather
-        than fabricating an offset with no support).
+        Only a unique supported 16-byte alignment may supply identities.
         """
         if not known_rung_ids:
             return None
         best_offset = None
         best_ratio = 0.0
         best_hits = 0
+        ambiguous = False
         search_limit = min(len(record) - 16, 512)
         for offset in range(0, max(search_limit, 0)):
+            if (len(record) - offset) % 16 not in (0, 12):
+                continue
+            matched = set()
             hits = 0
             total = 0
             pos = offset
@@ -490,16 +520,20 @@ class ExportL5x:
                 total += 1
                 if object_id in known_rung_ids:
                     hits += 1
+                    matched.add(object_id)
                 pos += 16
-            if total < 3:
+            if len(matched) < 3:
                 continue
             ratio = hits / total
             if ratio > best_ratio or (ratio == best_ratio and hits > best_hits):
                 best_offset, best_ratio, best_hits = offset, ratio, hits
+                ambiguous = False
+            elif ratio == best_ratio and hits == best_hits:
+                ambiguous = True
         # Require strong, unambiguous support before trusting it: a real
         # alignment matches the overwhelming majority of entries (the file
         # this was reverse-engineered against hit 98%), not a coincidence.
-        if best_offset is not None and best_ratio >= 0.8 and best_hits >= 3:
+        if not ambiguous and best_offset is not None and best_ratio >= 0.8 and best_hits >= 3:
             return best_offset
         return None
 
@@ -553,14 +587,7 @@ class ExportL5x:
                         "usual 0x4E) by matching against known rung object_ids"
                     )
                 else:
-                    identifier_offset = 0x4E
-                    log.warning(
-                        "Region Map record's stored length (0x4A) doesn't match "
-                        f"its on-disk size ({len(record)} bytes), and no better "
-                        "alignment could be confirmed against known rung "
-                        "object_ids -- falling back to the modern 0x4E offset, "
-                        "which may not be correct for this record"
-                    )
+                    raise ValueError("No unique 16-byte Region Map alignment for the stale record")
                 entries_length = len(record) - identifier_offset
                 allowed_trailer_lengths = range(16)
             else:
