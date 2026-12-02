@@ -97,3 +97,32 @@ def test_materialization_resolves_unique_source_and_reports_omissions():
         assert item._source_value_xml == ''
         assert any(f'ProgramA / {item.name} (instance {item._data_table_instance})' in msg
                    for msg in messages)
+
+
+def test_real_l5k_array_keeps_source_bits_and_uses_scientific_literals():
+    raw = struct.pack('<3f', 12.5, -0.0, -0.125)
+    tag = ET.fromstring('<Tag>' + numeric_xml('REAL', '3', raw) + '</Tag>')
+    payload = tag.findtext("Data[@Format='L5K']")
+    assert payload == '[1.25000000e+001,-0.00000000e+000,-1.25000000e-001]'
+    assert struct.pack('<3f', *(float(x) for x in payload[1:-1].split(','))) == raw
+    assert [x.get('Value') for x in tag.findall('.//Element')] == ['12.5', '-0', '-0.125']
+
+@pytest.mark.parametrize(('value', 'expected'), [
+    (0., '0.0'), (-0., '-0'), (99., '99.0'), (0.2, '0.2'),
+    (0.0244140625, '0.024414063'), (475346.125, '475346.13'),
+    (1e-8, '0.00000001'), (1065353216., '1.06535322e+009'),
+])
+def test_decorated_real_round_trip_and_spelling(value, expected):
+    raw = struct.pack('<f', value)
+    tag = ET.fromstring('<Tag>' + numeric_xml('REAL', None, raw) + '</Tag>')
+    text = tag.find('.//DataValue').get('Value')
+    assert text == expected
+    assert struct.pack('<f', float(text)) == raw
+
+def test_verified_real_array_nonfinite_encodings_are_distinct_in_both_formats():
+    raw = struct.pack('<II', 0x7fc00001, 0x7f800000)
+    root = ET.fromstring('<Tag>' + numeric_xml('REAL', '2', raw) + '</Tag>')
+    assert root.findtext("Data[@Format='L5K']") == '[1.#QNAN000e+000,1.#INF0000e+000]'
+    assert [e.get('Value') for e in root.findall('.//Element')] == ['1.#QNAN', '1.$']
+    with pytest.raises(ValueError, match='Unsupported nonfinite'):
+        numeric_xml('REAL', '1', struct.pack('<I', 0x7fa00001))
