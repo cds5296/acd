@@ -83,6 +83,8 @@ def assess(project):
     owners = [('Program', p) for p in controller.programs] + [('AOI', a) for a in controller.aois]
     for scope, owner in owners:
         for routine in owner.routines:
+            if getattr(routine, '_type_problem', None):
+                add('inferred-routine-type', owner.name + '/' + routine.name, routine._type_problem)
             if routine.type not in ('RLL', 'ST'):
                 add('routine-body', owner.name + '/' + routine.name, 'Unsupported executable routine type ' + routine.type)
             for number, text in enumerate(routine.rungs):
@@ -91,6 +93,12 @@ def assess(project):
                     issues.append(dict(code='ladder-reference', scope=scope, owner=owner.name,
                                        routine=routine.name, rung_number=number, reference_id=oid,
                                        reason=reference_errors.get(oid, 'Unresolved object reference')))
+    issues.extend(getattr(controller, '_declaration_issues', ()))
+    issues.extend(getattr(project, '_region_map_issues', ()))
+    for obj in [controller] + list(controller.programs):
+        for tag in obj.tags:
+            if getattr(tag, '_link_problem', None):
+                add('linked-tag-configuration', obj.name + '/' + tag.name, tag._link_problem)
     issues.extend(getattr(controller, '_module_issues', []))
     for module in controller.modules:
         if getattr(module, 'inhibited', False) is None:

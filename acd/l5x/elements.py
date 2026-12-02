@@ -1271,8 +1271,8 @@ class MemberBuilder(L5xElementBuilder):
         r = RxGeneric.from_bytes(results[0][3])
         try:
             r = RxGeneric.from_bytes(results[0][3])
-        except Exception as e:
-            return Member(name, name, "", 0, "Decimal", False, None, None, "Read/Write")
+        except (EOFError, ValueError, struct.error) as exc:
+            raise ValueError(f"Unreadable member descriptor for {name}") from exc
 
         extended_records: Dict[int, List[int]] = {}
         for extended_record in r.extended_records:
@@ -1370,8 +1370,9 @@ class DataTypeBuilder(L5xElementBuilder):
 
         try:
             r = RxGeneric.from_bytes(results[0][3])
-        except Exception as e:
-            return DataType(name, name, "NoFamily", "User", [])
+        except (EOFError, ValueError, struct.error) as exc:
+            raise ValueError(f"Unreadable type descriptor for {name}") from exc
+        member_issues = []
 
         extended_records: Dict[int, bytes] = {}
         for extended_record in r.extended_records:
@@ -1463,8 +1464,9 @@ class DataTypeBuilder(L5xElementBuilder):
                             last_hidden_backing,
                         ).build()
                     )
-                except Exception:
-                    pass
+                except (ValueError, EOFError, struct.error) as exc:
+                    member_issues.append(dict(code="type-member", owner=name + "/" + child[0],
+                                              object_id=child[1], reason=str(exc)))
 
         # --- Description ---
         description: Union[str, None] = None
@@ -1476,7 +1478,9 @@ class DataTypeBuilder(L5xElementBuilder):
         if desc_row and desc_row[0]:
             description = desc_row[0]
 
-        return DataType(name, name, string_family, class_type, children, description)
+        dt = DataType(name, name, string_family, class_type, children, description)
+        dt._member_issues = member_issues
+        return dt
 
 
 @dataclass
@@ -2109,6 +2113,7 @@ class TagBuilder(L5xElementBuilder):
             dimension_text = ",".join(
                 str(dimension) for dimension in dimensions if dimension
             ) or None
+            link_problem = None
             tag_type = "Base"
             # A produced/consumed tag carries its linked-data reference in the
             # 0x6B extended record as a 4-byte object id. Some projects leave a
@@ -2143,10 +2148,11 @@ class TagBuilder(L5xElementBuilder):
                     f"connection info ({e}) -- exporting it as a Base tag "
                     "instead"
                 )
+                link_problem = f"Unreadable {tag_type} descriptor: {e}"
                 tag_type = "Base"
                 produce_info = None
                 consume_info = None
-            return Tag(
+            tag = Tag(
                 name,
                 name,
                 tag_type,
@@ -2160,6 +2166,8 @@ class TagBuilder(L5xElementBuilder):
                 produce_info=produce_info,
                 consume_info=consume_info,
             )
+            tag._link_problem = link_problem
+            return tag
 
         name = results[0][0]
         if 0x01 in extended_records:
@@ -2519,10 +2527,11 @@ class RoutineBuilder(L5xElementBuilder):
         # that actually has rungs is an RLL routine whose type byte could not be
         # read from this layout. Classify it RLL so its logic is emitted instead
         # of silently dropped (Routine.to_xml only serialises rungs for RLL).
-        if routine_type == "TypeLess" and rungs:
-            routine_type = "RLL"
-
-        return Routine(name, name, routine_type, rungs, rung_ids, rung_comments, _object_id=self._object_id)
+        inferred = routine_type == "TypeLess" and bool(rungs)
+        routine = Routine(name, name, "RLL" if inferred else routine_type, rungs, rung_ids, rung_comments, _object_id=self._object_id)
+        if inferred:
+            routine._type_problem = "Routine type inferred from ladder rungs"
+        return routine
 
 
 def _parse_fffeff(data: bytes, offset: int):
@@ -3088,10 +3097,17 @@ class ControllerBuilder(L5xElementBuilder):
         data_types: List[DataType] = []
         # all_data_types_map includes ProductDefined types (excluded from L5X output but
         # needed for generating Decorated XML for tags that reference those types).
+        declaration_issues = []
         all_data_types_map: Dict[str, DataType] = {}
         for result in results:
             _data_type_object_id = result[1]
-            dt = DataTypeBuilder(self._cur, _data_type_object_id).build()
+            try:
+                dt = DataTypeBuilder(self._cur, _data_type_object_id).build()
+            except (ValueError, EOFError, struct.error) as exc:
+                declaration_issues.append(dict(code='type-declaration', owner=result[0],
+                                               object_id=_data_type_object_id, reason=str(exc)))
+                continue
+            declaration_issues.extend(getattr(dt, '_member_issues', ()))
             all_data_types_map[dt.name.upper()] = dt
             if dt.cls == "User":
                 data_types.append(dt)
@@ -3347,6 +3363,7 @@ class ControllerBuilder(L5xElementBuilder):
         # Diagnostics: controller-scoped tags that could not be faithfully
         # reconstructed (see the tag loop above). Empty when everything parsed.
         controller._module_issues = module_issues
+        controller._declaration_issues = declaration_issues
         controller._skipped_tags = skipped_tags
         from acd.l5x.controller_fields import description_xml, topology
         controller._description_xml = description_xml(comment_results)
