@@ -5,6 +5,35 @@ import struct
 from acd.record.rx import RxGeneric
 
 
+def member_bit(cursor, type_id, name, index, bit_offset):
+    rows = cursor.execute(
+        "SELECT record FROM comps WHERE object_id=? AND record_type!=512 "
+        "AND NOT EXISTS (SELECT 1 FROM ambiguous_operand_ids WHERE object_id=?)",
+        (type_id, type_id)).fetchall()
+    if len(rows) != 1 or rows[0][0][8:12] != struct.pack('<HH', 171, 0x6c):
+        raise ValueError('Unknown alias member storage layout')
+    layout = RxGeneric.from_bytes(rows[0][0])
+    candidates = []
+    for a in layout.extended_records:
+        b = a.value
+        if a.attribute_id < 0x6e or len(b) != 168:
+            continue
+        label = b[:80].decode('utf-16-le').split('\0', 1)[0]
+        if label == name:
+            candidates.append(b)
+    if len(candidates) != 1:
+        raise ValueError('Missing or ambiguous named member storage')
+    definition = candidates[0]
+    count, offset = struct.unpack_from('<II', definition, 0x5c)
+    width = {0xc2: 8, 0xc3: 16, 0xc4: 32, 0xc5: 64}.get(struct.unpack_from('<I', definition, 0x78)[0])
+    if not width or index >= count:
+        raise ValueError('Invalid member array index or element type')
+    bit = bit_offset - offset * 8 - index * width
+    if not 0 <= bit < width:
+        raise ValueError('Alias bit outside its array element')
+    return bit
+
+
 def operand(cursor, rx, raw, declaration_id, collection):
     if (rx.record_format_version != 63 or rx.cip_type not in (0x68, 0x6b)
             or rx.count_record != 2):
@@ -43,7 +72,8 @@ def operand(cursor, rx, raw, declaration_id, collection):
             "SELECT pc.parent_id FROM comps tags JOIN comps p ON p.object_id=tags.parent_id "
             "JOIN comps pc ON pc.object_id=p.parent_id WHERE tags.object_id=? AND tags.comp_name='RxTagCollection' "
             "AND pc.comp_name='RxProgramCollection' AND tags.record_type!=512 AND p.record_type!=512 "
-            "AND pc.record_type!=512", (collection,)).fetchall()
+            "AND pc.record_type!=512 AND NOT EXISTS (SELECT 1 FROM ambiguous_operand_ids "
+            "WHERE object_id IN (tags.object_id,p.object_id,pc.object_id,pc.parent_id))", (collection,)).fetchall()
         if owners != [(controller,)]:
             raise ValueError('Alias target is outside its controller')
     if cursor.execute('SELECT 1 FROM ambiguous_operand_ids WHERE object_id IN (?,?,?,?)',
@@ -70,7 +100,9 @@ def operand(cursor, rx, raw, declaration_id, collection):
         name = rows[0][0] + address[2]
     suffix = prefix[token.end():]
     member = re.fullmatch(r'@([0-9a-fA-F]{8})(?:@\x00?)?', suffix)
-    if member:
+    indexed = re.fullmatch(r'@([0-9a-fA-F]{8})@\[(\d+)\]\.\d*\x00?', suffix)
+    if member or indexed:
+        member = member or indexed
         oid = int(member[1], 16)
         rows = cursor.execute(
             "SELECT m.comp_name FROM comps m JOIN comps c ON c.object_id=m.parent_id "
@@ -81,6 +113,14 @@ def operand(cursor, rx, raw, declaration_id, collection):
         if len(rows) != 1:
             raise ValueError('Alias member has no unique definition on its target type')
         spelling, field = '@' + member[1] + '@', rows[0][0]
+        if indexed:
+            if rx.main_record.cip_data_type & 0xff != 0xc1:
+                raise ValueError('Array bit alias does not declare BOOL')
+            displacement = int.from_bytes(raw[38:42], 'little') - int.from_bytes(target[38:42], 'little')
+            bit = member_bit(cursor, target_rx.main_record.data_type, field, int(indexed[2]), displacement)
+            selector = f'[{indexed[2]}].{bit}'
+            spelling += selector
+            field += selector
     elif re.fullmatch(r'\d*\x00?', suffix):
         width = {0xc2: 8, 0xc3: 16, 0xc4: 32, 0xc5: 64}.get(target_rx.main_record.cip_data_type)
         bit = int.from_bytes(raw[38:42], 'little') - int.from_bytes(target[38:42], 'little')
