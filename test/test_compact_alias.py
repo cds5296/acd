@@ -33,6 +33,7 @@ def test_program_bit_alias_uses_target_displacement(tmp_path, layout, displaceme
     a = declaration(alias, program, 'BitAlias', [(101, (f'@{target:08x}@.3\0').encode('utf-16-le'))],
                     dimension=0, cip_type=0x3c1, reference=target, displacement=displacement)
     struct.pack_into('<H', a, 10, 0x68)
+    struct.pack_into('<I', a, 74, len(a) - 78)
     packed = files['Comps.Dat']
     compressed = packed.startswith(b'\x1f\x8b')
     raw = gzip.decompress(packed) if compressed else packed
