@@ -35,7 +35,8 @@ def test_program_bit_alias_uses_target_displacement(tmp_path, layout, displaceme
     struct.pack_into('<H', a, 10, 0x68)
     packed = files['Comps.Dat']
     compressed = packed.startswith(b'\x1f\x8b')
-    dat = bytearray(gzip.decompress(packed) if compressed else packed)
+    raw = gzip.decompress(packed) if compressed else packed
+    dat = bytearray(raw[:struct.unpack_from('<I', raw, 8)[0] + 1])
     dat.extend(frame(b, target, tags, 'Backing'))
     dat.extend(frame(a, alias, program, 'BitAlias', excluded=4))
     struct.pack_into('<I', dat, 8, len(dat) - 1)
