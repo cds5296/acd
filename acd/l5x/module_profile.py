@@ -22,6 +22,7 @@ class ModuleProfile:
     method: str
     properties: str
     bounded_prefix: bool
+    rack_roles: tuple = ()
 
 
 def profile_records(cursor, controller_id):
@@ -155,7 +156,12 @@ def owned_profile(records, metadata):
     if len(methods) > 1 or (method is not None and not (method.isascii() and method.isdecimal())):
         raise ValueError('Invalid module communication method')
     properties = public_markup(document) if public else ''
-    return ModuleProfile(ports, method, properties, partial)
+    rack_roles = []
+    for source, role in (('AI', 'InAliasTag'), ('AO', 'OutAliasTag')):
+        nodes = sections[0].findall(source)
+        if nodes:
+            rack_roles.append((role, tuple(x.text if not x.attrib and not len(x) else None for x in nodes)))
+    return ModuleProfile(ports, method, properties, partial, tuple(rack_roles))
 
 
 def associate_ports(modules):

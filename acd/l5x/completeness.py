@@ -122,6 +122,8 @@ def assess(project):
             problem = getattr(module, attr, None)
             if problem:
                 add('module-safety-network', module.name, problem)
+        issues.extend(getattr(module, '_connection_issues', ()))
+        issues.extend(getattr(module, '_rack_issues', ()))
         if getattr(module, '_connections', []):
             add('module-configuration', module.name, 'Connection and I/O configuration are not fully decoded')
     for reason in getattr(controller, '_skipped_tags', []):

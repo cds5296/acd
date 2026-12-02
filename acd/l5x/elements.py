@@ -813,7 +813,10 @@ class Module(L5xElement):
 
         # <Communications> section — only emitted when a CommMethod is known.
         comm_xml = ""
-        if self._comm_method is not None:
+        modern = getattr(self, '_source_connections', ())
+        from acd.l5x.rack_annotations import rack_xml
+        rack = rack_xml(getattr(self, '_rack_tags', {}))
+        if self._comm_method is not None or modern or rack:
             conn_parts: List[str] = []
             for (conn_name, rpi_str, conn_type) in self._connections:
                 # The current modern builder supplies a sentinel, not a source RPI.
@@ -843,10 +846,12 @@ class Module(L5xElement):
                     f'{tag_stubs}'
                     f'</Connection>'
                 )
-            joined = "".join(conn_parts)
+            from acd.l5x.connection_fields import connections_xml as render_connections
+            joined = (render_connections(self) if modern else ''.join(conn_parts)) + rack
+            method = f' CommMethod="{self._comm_method}"' if self._comm_method is not None else ''
             connections_xml = f'<Connections>{joined}</Connections>' if joined else '<Connections/>'
             comm_xml = (
-                f'<Communications CommMethod="{self._comm_method}">'
+                f'<Communications{method}>'
                 f'{connections_xml}'
                 f'</Communications>'
             )
@@ -1557,6 +1562,7 @@ class ModuleBuilder(L5xElementBuilder):
     # Optional richer CIP-identity -> catalog-number table (None -> built-in only).
     _catalog_table: Union[Dict[Tuple[int, int, int], str], None] = None
     _profile_records: dict = field(default_factory=dict)
+    _connection_symbols: dict = field(default_factory=dict)
 
     def _ip_from_data_collection(self, icp_slot: int) -> str:
         """Look up the Ethernet IP for a local backplane module via RxDataCollection.
@@ -1864,6 +1870,11 @@ class ModuleBuilder(L5xElementBuilder):
             )
         except ValueError as exc:
             module._safety_network_problem = str(exc)
+        if r.record_format_version == 166 and len(e1) == 946:
+            from acd.l5x.connection_fields import module_connections
+            module._source_connections, module._connection_issues, module._linked_descriptors = module_connections(
+                self._cur, self._object_id, name, self._connection_symbols)
+        module._record_oid = self._object_id
         module._physical_profile = profile
         module._profile_problem = profile_problem
         if profile is not None:
@@ -3212,6 +3223,7 @@ class ControllerBuilder(L5xElementBuilder):
         # whole controller export. This keeps "emit L5X for the readable
         # objects" honest: everything readable comes out, and what could not be
         # rendered is reported in _skipped_tags instead of silently guessed.
+        internal_tags = []
         skipped_tags: List[Dict[str, object]] = []
         for result in results:
             _tag_object_id = result[1]
@@ -3241,6 +3253,8 @@ class ControllerBuilder(L5xElementBuilder):
                 and not tag.name.startswith("__")
             ):
                 tags.append(tag)
+            elif tag._l5x_exclude:
+                internal_tags.append(tag)
 
         # Get the Program Collection and get the programs
         self._cur.execute(
@@ -3330,12 +3344,15 @@ class ControllerBuilder(L5xElementBuilder):
                 sources.append((name, mod_oid, parsed, metadata))
 
             from acd.l5x.module_profile import profile_records
+            from acd.l5x.connection_identity import symbol_index
             owned_profiles = profile_records(self._cur, self._object_id)
+            symbols = symbol_index(self._cur, self._object_id)
             modid_to_name = parent_names([(name, parsed) for name, _, parsed, _ in sources])
             modules = []
             for name, mod_oid, parsed, metadata in sources:
                 builder = ModuleBuilder(self._cur, mod_oid, modid_to_name,
-                                        _catalog_table=self._catalog_table, _profile_records=owned_profiles)
+                                        _catalog_table=self._catalog_table, _profile_records=owned_profiles,
+                                        _connection_symbols=symbols)
                 try:
                     modules.append(builder.build_from_descriptor(name, parsed, metadata))
                 except ModuleDescriptorError as exc:
@@ -3440,6 +3457,7 @@ class ControllerBuilder(L5xElementBuilder):
             except ValueError as exc:
                 module_issues.append(dict(code='module-order', owner=controller_name, reason=str(exc)))
         controller._module_issues = module_issues
+        controller._internal_tags = internal_tags
         controller._skipped_tags = skipped_tags
         from acd.l5x.controller_fields import description_xml, topology
         controller._description_xml = description_xml(comment_results)
