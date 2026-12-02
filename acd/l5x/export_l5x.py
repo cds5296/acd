@@ -171,7 +171,7 @@ class ExportL5x:
                     prior = operand_records.setdefault(oid, t)
                     # Collection operands use only their class, name and parent;
                     # repeated collection payloads can differ in bookkeeping.
-                    if prior[1:3] != t[1:3]:
+                    if prior[1] != t[1]:
                         ancestry_conflicts.add(oid)
                     if prior[1:3] != t[1:3] or prior[4] != t[4] or (t[4] != 0 and prior[5] != t[5]):
                         alias_conflicts.add(oid)
