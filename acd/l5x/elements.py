@@ -25,6 +25,13 @@ from acd.record.rx import LegacyRxGeneric, RxGeneric
 _XML_ILLEGAL_RE = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
 
 
+def _cdata_content(text):
+    text = text.replace('\r\n', '\n')
+    if _XML_ILLEGAL_RE.search(text) or any(0xD800 <= ord(c) <= 0xDFFF for c in text):
+        raise ValueError('Text contains a character that XML cannot represent')
+    return text.replace(']]>', ']]]]><![CDATA[>').replace('\r', ']]>&#13;<![CDATA[')
+
+
 def _escape_xml_attr(value: object) -> str:
     """Escape a value for use inside a double-quoted XML attribute.
 
@@ -36,7 +43,12 @@ def _escape_xml_attr(value: object) -> str:
     attribute value, producing non-well-formed L5X that breaks downstream XML
     parsers.
     """
-    text = _XML_ILLEGAL_RE.sub("", str(value))
+    text = str(value)
+    if _XML_ILLEGAL_RE.search(text) or any(0xD800 <= ord(c) <= 0xDFFF for c in text):
+        import warnings
+        warnings.warn('Unrepresentable XML attribute characters were omitted; export requires review', RuntimeWarning)
+    text = _XML_ILLEGAL_RE.sub('', text)
+    text = ''.join(c for c in text if not 0xD800 <= ord(c) <= 0xDFFF)
     text = html.escape(text, quote=True)
     return text.replace("\t", "&#x9;").replace("\r", "&#xD;").replace("\n", "&#xA;")
 
@@ -147,6 +159,49 @@ _LIST_SECTION_NAMES = {
 }
 
 
+def ordered_aoi_definitions(items):
+    """Visit declared instruction types before the AOI that instantiates them."""
+    if not all(item.name.isascii() for item in items):
+        return items
+    by_name = {item.name.upper(): item for item in items}
+    if len(by_name) != len(items):
+        raise ValueError('Duplicate AOI name in definition order')
+    dependencies = {}
+    for name, item in by_name.items():
+        if item.parameters is None or item.local_tags is None:
+            raise ValueError(f"Cannot establish definition order: declarations unreadable for {item.name}")
+        declarations = [*item.parameters, *item.local_tags]
+        types = {(getattr(decl, 'data_type', None) or '').upper() for decl in declarations}
+        dependencies[name] = sorted(types.intersection(by_name))
+    result, active, emitted = [], set(), set()
+    for name in sorted(by_name):
+        stack = [(name, False)]
+        while stack:
+            current, closing = stack.pop()
+            if current in emitted:
+                continue
+            if closing:
+                active.remove(current)
+                emitted.add(current)
+                result.append(by_name[current])
+            else:
+                if current in active:
+                    raise ValueError('Cyclic AOI declaration at ' + by_name[current].name)
+                active.add(current)
+                stack.append((current, True))
+                stack.extend((dep, False) for dep in reversed(dependencies[current]))
+    return result
+
+
+def _declarations_for_export(section, items):
+    if section in ("tags", "routines", "data_types", "tasks") and all(
+        isinstance(getattr(item, "name", None), str) and item.name.isascii()
+        for item in items
+    ):
+        return sorted(items, key=lambda item: item.name.upper())
+    return items
+
+
 @dataclass
 class L5xElement:
     _name: str
@@ -168,7 +223,7 @@ class L5xElement:
                     if attribute in _LIST_SECTION_NAMES:
                         section_name = _LIST_SECTION_NAMES[attribute]
                         new_child_list: List[str] = []
-                        for element in attribute_value:
+                        for element in _declarations_for_export(attribute, attribute_value):
                             if isinstance(element, L5xElement):
                                 if getattr(element, "_l5x_exclude", False):
                                     continue
@@ -211,7 +266,7 @@ class Member(L5xElement):
         base = super().to_xml()
         if not self._description:
             return base
-        desc_xml = f'<Description>\n<![CDATA[{self._description}]]>\n</Description>'
+        desc_xml = f'<Description>\n<![CDATA[{_cdata_content(self._description)}]]>\n</Description>'
         idx = base.index(">")
         return base[:idx + 1] + desc_xml + base[idx + 1:]
 
@@ -236,7 +291,7 @@ class DataType(L5xElement):
         base = super().to_xml()
         if not self._description:
             return base
-        desc_xml = f'<Description>\n<![CDATA[{self._description}]]>\n</Description>'
+        desc_xml = f'<Description>\n<![CDATA[{_cdata_content(self._description)}]]>\n</Description>'
         idx = base.index(">")
         return base[:idx + 1] + desc_xml + base[idx + 1:]
 
@@ -567,7 +622,8 @@ class Tag(L5xElement):
             not self.name
             or not (self.name[0].isalpha() or self.name[0] == "_")
             or ":" in self.name
-            or self.name.startswith("__l0")
+            or getattr(self, "_indexed_editor_storage", False)
+            or (self.name.startswith("__l0") and not getattr(self, "_indexed_program_name", False))
             or self.name.startswith("__CLONE")
             or self.name.startswith("__SL")
         )
@@ -607,17 +663,9 @@ class Tag(L5xElement):
         if not desc_xml and not data_xml:
             return base
 
-        # Insert Description (if any) then Data (if any) immediately after the opening tag.
-        opening_end = base.index(">") + 1
-        if desc_xml:
-            base = base[:opening_end] + desc_xml + base[opening_end:]
-
-        insert_at = opening_end + len(desc_xml)
-        for child_name in ("ProduceInfo", "ConsumeInfo"):
-            child_end = base.find(f"</{child_name}>", insert_at)
-            if child_end >= 0:
-                insert_at = child_end + len(child_name) + 3
-        return base[:insert_at] + data_xml + base[insert_at:]
+        # Studio emits linking information before annotations and value data.
+        end = base.rindex("</")
+        return base[:end] + desc_xml + data_xml + base[end:]
 
 
 @dataclass
@@ -647,9 +695,12 @@ class LocalTag(L5xElement):
 
     def to_xml(self) -> str:
         base = super().to_xml()
+        if getattr(self, '_default_xml', ''):
+            body, end = base.rsplit('</', 1)
+            base = body + self._default_xml + '</' + end
         if not self._description:
             return base
-        desc_xml = f'<Description>\n<![CDATA[{self._description}]]>\n</Description>'
+        desc_xml = f'<Description>\n<![CDATA[{_cdata_content(self._description)}]]>\n</Description>'
         idx = base.index(">")
         return base[:idx + 1] + desc_xml + base[idx + 1:]
 
@@ -683,9 +734,12 @@ class Parameter(L5xElement):
 
     def to_xml(self) -> str:
         base = super().to_xml()
+        if getattr(self, '_default_xml', ''):
+            body, end = base.rsplit('</', 1)
+            base = body + self._default_xml + '</' + end
         if not self._description:
             return base
-        desc_xml = f'<Description>\n<![CDATA[{self._description}]]>\n</Description>'
+        desc_xml = f'<Description>\n<![CDATA[{_cdata_content(self._description)}]]>\n</Description>'
         idx = base.index(">")
         return base[:idx + 1] + desc_xml + base[idx + 1:]
 
@@ -745,7 +799,7 @@ class Module(L5xElement):
         # Optional <Description>
         desc_xml = ""
         if self._description:
-            desc_xml = f'<Description>\n<![CDATA[{self._description}]]>\n</Description>'
+            desc_xml = f'<Description>\n<![CDATA[{_cdata_content(self._description)}]]>\n</Description>'
 
         ekey = f'<EKey State="{self._ekey_state}"/>' if self._ekey_state else ""
         ports = self._build_ports_xml()
@@ -934,6 +988,12 @@ class Routine(L5xElement):
     _st_lines: List[Tuple[int, str]] = field(default_factory=list)
 
     def to_xml(self) -> str:
+        from acd.l5x.annotations import cdata
+        description = getattr(self, '_description', None)
+        docs = '<Description>' + cdata(description) + '</Description>' if description else ''
+        if self.type in ("FBD", "SFC") and getattr(self, "_graph_xml", None):
+            return (f'<Routine Name="{_escape_xml_attr(self.name)}" Type="{self.type}">{docs}\n'
+                    f'{self._graph_xml}\n</Routine>')
         if self.type == "ST":
             lines = []
             for number, text in self._st_lines:
@@ -943,7 +1003,7 @@ class Routine(L5xElement):
                 text = text.replace("]]>", "]]]]><![CDATA[>")
                 text = text.replace("\r", "]]>&#xD;<![CDATA[")
                 lines.append(f'<Line Number="{number}"><![CDATA[{text}]]></Line>')
-            return (f'<Routine Name="{_escape_xml_attr(self.name)}" Type="ST">'
+            return (f'<Routine Name="{_escape_xml_attr(self.name)}" Type="ST">{docs}'
                     f'<STContent>{"".join(lines)}</STContent></Routine>')
         rll_content = ""
         if self.type == "RLL" and self.rungs:
@@ -965,7 +1025,7 @@ class Routine(L5xElement):
                 )
             if rung_xmls:
                 rll_content = f'<RLLContent>{"".join(rung_xmls)}</RLLContent>'
-        return f'<Routine Name="{_escape_xml_attr(self.name)}" Type="{self.type}">{rll_content}</Routine>'
+        return f'<Routine Name="{_escape_xml_attr(self.name)}" Type="{self.type}">{docs}{rll_content}</Routine>'
 
 
 @dataclass
@@ -996,11 +1056,10 @@ class AOI(L5xElement):
     def to_xml(self) -> str:
         base = super().to_xml()
         idx = base.index(">")
-        inject = ""
-        if self._description:
-            inject += f'<Description>\n<![CDATA[{self._description}]]>\n</Description>'
-        if self._revision_note:
-            inject += f'<RevisionNote>\n<![CDATA[{self._revision_note}]]>\n</RevisionNote>'
+        from acd.l5x.annotations import cdata
+        notes = [('Description', self._description), ('RevisionNote', self._revision_note),
+                 ('AdditionalHelpText', getattr(self, '_additional_help', None))]
+        inject = ''.join(f'<{name}>\n{cdata(text)}\n</{name}>' for name, text in notes if text)
         return base[:idx + 1] + inject + base[idx + 1:]
 
 
@@ -1016,6 +1075,15 @@ class Program(L5xElement):
     tags: List[Tag]        # Tags section before Routines (matches L5X export order)
     routines: List[Routine]
     cls: Union[str, None] = None
+
+    def to_xml(self) -> str:
+        base = super().to_xml()
+        doc = getattr(self, '_description', None)
+        if not doc:
+            return base
+        from acd.l5x.annotations import cdata
+        i = base.index('>') + 1
+        return base[:i] + '<Description>' + cdata(doc) + '</Description>' + base[i:]
 
 
 @dataclass
@@ -1073,8 +1141,8 @@ class Controller(L5xElement):
     download_project_documentation_and_extended_properties: str
     download_project_custom_properties: str
     report_minor_overflow: str
-    auto_diags_enabled: str
-    web_server_enabled: str
+    auto_diags_enabled: Union[str, None]
+    web_server_enabled: Union[str, None]
     data_types: List[DataType]
     modules: List[Module]
     tags: List[Tag]
@@ -1113,13 +1181,16 @@ class Controller(L5xElement):
         idx = base.index(">")
         open_tag = base[: idx + 1]
 
+        security_code = ' Code="0"' if getattr(self, '_security_code', None) == '0' else ''
+        mask = getattr(self, '_security_mask', None)
+        change_mask = f' ChangesToDetect="{mask}"' if mask is not None else ''
         redundancy_enabled_str = "true" if self._redundancy_enabled else "false"
         # When present, Description precedes the controller configuration.
         parts = [
             open_tag,
             getattr(self, "_description_xml", "<Description></Description>"),
             f'<RedundancyInfo Enabled="{redundancy_enabled_str}"/>',
-            '<Security/>',
+            f'<Security{security_code}{change_mask}/>',
             getattr(self, '_safety_map_xml', '<SafetyInfo/>'),
             self._section_xml("data_types", "DataTypes"),
             self._section_xml("modules", "Modules"),
@@ -1149,6 +1220,8 @@ class Controller(L5xElement):
         Emit that descriptor when the root CPU has an Ethernet port; otherwise an
         empty <EthernetPorts/> (a CPU without integrated Ethernet, e.g. L74, has none).
         """
+        if getattr(self, '_omit_embedded_ethernet', False):
+            return ''
         for mod in self.modules:
             if mod.major_fault != "true":
                 continue  # not the root CPU
@@ -1175,7 +1248,7 @@ class Controller(L5xElement):
         items = getattr(self, field_name, None) or []
         if not items:
             return f"<{tag_name}/>"
-        inner = "".join(item.to_xml() for item in items)
+        inner = "".join(item.to_xml() for item in _declarations_for_export(field_name, items))
         return f"<{tag_name}>{inner}</{tag_name}>"
 
 
@@ -2082,7 +2155,7 @@ class TagBuilder(L5xElementBuilder):
 
     def _build_tag(self) -> Tag:
         self._cur.execute(
-            "SELECT comp_name, object_id, parent_id, record FROM comps WHERE object_id="
+            "SELECT comp_name, object_id, parent_id, record, record_type FROM comps WHERE object_id="
             + str(self._object_id)
         )
         results = self._cur.fetchall()
@@ -2251,7 +2324,20 @@ class TagBuilder(L5xElementBuilder):
             data_type_results = self._cur.fetchall()
             data_type = data_type_results[0][0] if data_type_results else ""
 
-        radix = radix_enum(raw_radix)
+        from acd.l5x.ordinary_constant import ordinary_constant
+        try:
+            # A backing record may name a different logical declaration. Its
+            # flags must not be attached to that declaration by name alone.
+            declared = (ordinary_constant(r, raw_rec, results[0][4], data_type)
+                        if name == results[0][0] else None)
+            constant_issue = None
+        except ValueError as exc:
+            constant = declared = None
+            constant_issue = str(exc)
+        if declared is not None:
+            constant = declared
+
+        radix = radix_enum(raw_radix) if raw_radix else None
         dim_parts = []
         if r.main_record.dimension_1 != 0:
             dim_parts.append(str(r.main_record.dimension_1))
@@ -2259,8 +2345,8 @@ class TagBuilder(L5xElementBuilder):
             dim_parts.append(str(r.main_record.dimension_2))
         if r.main_record.dimension_3 != 0:
             dim_parts.append(str(r.main_record.dimension_3))
-        dimensions = ",".join(dim_parts) if dim_parts else None
-        return Tag(
+        dimensions = " ".join(dim_parts) if dim_parts else None
+        tag = Tag(
             name,
             name,
             "Base",
@@ -2272,6 +2358,29 @@ class TagBuilder(L5xElementBuilder):
             r.main_record.data_table_instance,
             comment_results,
         )
+        fields = [a for a in r.extended_records if a.attribute_id == 1]
+        tag._modern_program_descriptor = (
+            r.cip_type == 0x68 and r.record_format_version == 63 and name == results[0][0]
+            and len(fields) == 1 and len(fields[0].value) == 590)
+        tag._verified_controller_class_layout = (
+            r.cip_type == 0x6B and r.record_format_version == 63
+            and name == results[0][0] and len(fields) == 1 and len(fields[0].value) == 590
+        )
+        if len(fields) == 1 and len(fields[0].value) == 590 and r.record_format_version == 63:
+            metadata = fields[0].value
+            if r.cip_type == 0x68:
+                if (metadata[526] in (6, 10, 22) and r.count_record == 3 and tag.tag_type == 'Base'):
+                    tag._program_usage = {6: 'Input', 10: 'Output', 22: 'Public'}[metadata[526]]
+                    tag._program_source_name = results[0][0]
+                    tag._program_ioi = '@104 %d %d %d 0 0@' % struct.unpack_from('<HHH', raw_rec, 12)
+                    tag._program_constant = {0: 'false', 1: 'true'}.get(metadata[543])
+                    if name == results[0][0] and results[0][4] in (256, 257):
+                        tag.usage = tag._program_usage
+            elif (r.cip_type == 0x6b and name == results[0][0] and results[0][4] in (256, 257)
+                  and r.count_record == 4 and [a.attribute_id for a in r.extended_records[:3]] == [1, 0x82, 0x66]):
+                tag._producer_constant = {0: 'false', 1: 'true'}.get(metadata[543])
+        tag._constant_issue = constant_issue
+        return tag
 
 
 def _aoi_tag_usage_flags(ext01: bytes) -> int:
@@ -2575,7 +2684,13 @@ class RoutineBuilder(L5xElementBuilder):
         if routine_type == "TypeLess" and rungs:
             routine_type = "RLL"
 
-        return Routine(name, name, routine_type, rungs, rung_ids, rung_comments, _object_id=self._object_id)
+        routine = Routine(name, name, routine_type, rungs, rung_ids, rung_comments, _object_id=self._object_id)
+        from acd.l5x.owner_docs import read_notes
+        notes, routine._documentation_issues = read_notes(
+            self._cur, (r.comment_id << 16) | r.cip_type, name, {'Description'},
+            member_ref=(routine_key << 16) | 0x6D)
+        routine._description = notes.get('Description')
+        return routine
 
 
 def _parse_fffeff(data: bytes, offset: int):
@@ -2699,7 +2814,7 @@ class AoiBuilder(L5xElementBuilder):
             meta = {"created_by": "", "created_date": "", "edited_by": "", "edited_date": "",
                     "software_revision": "", "revision_extension": None}
 
-        from acd.l5x.aoi_contract import execution_word
+        from acd.l5x.aoi_contract import absent_scan_modes, execution_word
         parameters: List[Parameter] = []
         local_tags: List[LocalTag] = []
         routines: List[Routine] = []
@@ -2768,41 +2883,29 @@ class AoiBuilder(L5xElementBuilder):
                                                     owner=f'{name}/{routine_name}', reason=str(exc) or type(exc).__name__))
 
         # --- Description + RevisionNote ---
-        aoi_description: Union[str, None] = None
-        revision_note = ""
+        from acd.l5x.owner_docs import read_notes
+        notes = {}
         if _r_aoi is not None:
-            aoi_comment_parent = (_r_aoi.comment_id * 0x10000) + _r_aoi.cip_type
-            self._cur.execute(
-                "SELECT record_string FROM comments WHERE parent=? AND member_ref=0 LIMIT 1",
-                (aoi_comment_parent,),
-            )
-            desc_row = self._cur.fetchone()
-            if desc_row and desc_row[0]:
-                aoi_description = desc_row[0]
-            try:
-                self._cur.execute(
-                    "SELECT record_string FROM comments WHERE parent=? AND tag_reference='__REVISION_NOTE__' LIMIT 1",
-                    (aoi_comment_parent,),
-                )
-                rn_row = self._cur.fetchone()
-                if rn_row:
-                    revision_note = rn_row[0] or ""
-            except Exception:
-                pass
+            parent = (_r_aoi.comment_id << 16) | _r_aoi.cip_type
+            notes, issues = read_notes(self._cur, parent, name,
+                                       ('Description', 'RevisionNote', 'AdditionalHelpText'))
+            declaration_issues.extend(issues)
 
+        postscan, enable_false = absent_scan_modes(self._cur, self._object_id, _r_aoi)
         aoi = AOI(
             name, name, revision,
             meta["revision_extension"],
             vendor,
-            execution_word(exts, 0x194), None, None,
+            execution_word(exts, 0x194), postscan, enable_false,
             meta["created_date"], meta["created_by"],
             meta["edited_date"], meta["edited_by"],
             meta["software_revision"],
             parameters, local_tags, routines,
-            aoi_description,
-            revision_note,
+            notes.get('Description'),
+            notes.get('RevisionNote', ''),
             unreadable_routines,
         )
+        aoi._additional_help = notes.get('AdditionalHelpText')
         aoi._declaration_issues = declaration_issues
         return aoi
 
@@ -2887,17 +2990,12 @@ class ProgramBuilder(L5xElementBuilder):
         tags: List[Tag] = []
         for result in results:
             tag = TagBuilder(self._cur, result[1]).build()
+            tag._program_record_type = result[3]
             tag._data_types_map = self._data_types_map
             tags.append(tag)
         from acd.l5x.declarations import unique_tags
         tags = unique_tags(tags)
 
-
-        self._cur.execute(
-            "SELECT tag_reference, record_string FROM comments WHERE parent="
-            + str((r.comment_id * 0x10000) + r.cip_type)
-        )
-        comment_results = self._cur.fetchall()
 
         # SynchronizeRedundancyDataAfterExecution: present only for redundant controllers.
         # The binary does not expose a per-program flag for this attribute — it is implicit
@@ -2908,6 +3006,10 @@ class ProgramBuilder(L5xElementBuilder):
                        disabled, sync_redundancy, "false", tags, routines)
         from acd.l5x.execution_class import source_class
         program.cls = source_class(getattr(r, 'record_format_version', None), ext01, 'program')
+        from acd.l5x.owner_docs import read_notes
+        notes, program._documentation_issues = read_notes(
+            self._cur, (r.comment_id << 16) | r.cip_type, name, {'Description'})
+        program._description = notes.get('Description')
         return program
 
 
@@ -3028,7 +3130,9 @@ class ControllerBuilder(L5xElementBuilder):
         if len(results) != 1:
             raise Exception("Does not contain exactly one root controller node")
 
-        r = RxGeneric.from_bytes(results[0][4])
+        root_id = results[0][1]
+        from acd.l5x.comm_path import read_controller_record
+        r = read_controller_record(results[0][4], results[0][0])
         self._cur.execute(
             "SELECT tag_reference, record_string FROM comments WHERE parent=? "
             "AND member_ref=0 AND rung_content=0 AND record_type IN (1, 2)",
@@ -3044,52 +3148,35 @@ class ControllerBuilder(L5xElementBuilder):
 
         modes = {bytes(a.value) for a in r.extended_records if a.attribute_id == 0x7C}
 
-        def _decode_utf16(key):
-            raw = extended_records.get(key)
-            if raw is None or len(raw) < 2:
-                return ""
-            return bytes(raw[:-2]).decode("utf-16", errors="replace")
+        from acd.l5x.controller_fields import bounded_text
+        metadata_problems = []
+        def text_setting(key, name):
+            fields = [bytes(a.value) for a in r.extended_records if a.attribute_id == key]
+            try:
+                return bounded_text(fields)
+            except ValueError as exc:
+                metadata_problems.append(f'{name}: {exc}')
+                return None
+        sfc_execution_control = text_setting(0x6f, 'SFCExecutionControl')
+        sfc_restart_position = text_setting(0x70, 'SFCRestartPosition')
+        sfc_last_scan = text_setting(0x71, 'SFCLastScan')
 
-        sfc_execution_control = _decode_utf16(0x6F)
-        sfc_restart_position = _decode_utf16(0x70)
-        sfc_last_scan = _decode_utf16(0x71)
-
-        # CommPath prefix (key 0x06A): may be in kaitai extended_records (usually empty),
-        # or in the LastAttributeRecord appended after the counted records (value length
-        # is stored as len_value where actual data = len_value - 4 bytes, UTF-16-LE).
-        from acd.l5x.comm_path import decode_comm_path
-        _comm_path_prefix: Union[str, None] = None
-        if 0x06A in extended_records:
-            _cp_raw = extended_records[0x06A]
-            _cp_str = decode_comm_path(_cp_raw)
-            if _cp_str:
-                _comm_path_prefix = _cp_str
-        else:
-            # LastAttributeRecord tail: located after the (count_record - 1) parsed records.
-            # Header layout: parent_id(4) + unique_tag_id(4) + record_format_version(2) +
-            #   cip_type(2) + comment_id(2) = 14 bytes, then main_record(60), then
-            #   len_record(4) + count_record(4) = 82 bytes total before first AttributeRecord.
-            _raw_record = bytes(results[0][4])
-            _rec_offset = 82
-            for _er in r.extended_records:
-                _rec_offset += 4 + 4 + len(bytes(_er.value))
-            _tail = _raw_record[_rec_offset:]
-            if len(_tail) >= 8:
-                _last_attr_id = struct.unpack_from("<I", _tail, 0)[0]
-                _last_len_value = struct.unpack_from("<I", _tail, 4)[0]
-                if _last_attr_id == 0x06A and _last_len_value >= 4:
-                    _actual_len = _last_len_value - 4
-                    if len(_tail) >= 8 + _actual_len and _actual_len > 0:
-                        _cp_val = _tail[8: 8 + _actual_len]
-                        _cp_str = decode_comm_path(_cp_val)
-                        if _cp_str:
-                            _comm_path_prefix = _cp_str
+        from acd.l5x.comm_path import controller_route, finish_controller_route
+        route_problems = []
+        try:
+            prefix = controller_route(r, bytes(results[0][4]))
+            comm_path = finish_controller_route(prefix, self._cur, results[0][1])
+        except ValueError as exc:
+            comm_path = None
+            reason = f"CommPath: {exc}"
+            route_problems.append(reason)
+            log.warning("Controller {}: {}", results[0][0], reason)
 
         if 0x75 in extended_records:
             sn_raw = hex(struct.unpack("<I", extended_records[0x75])[0])[2:].zfill(8)
             project_sn = f"16#{sn_raw[:4]}_{sn_raw[4:]}"
         else:
-            project_sn = "Unknown"
+            project_sn = None
 
         raw_modified_date = struct.unpack("<Q", extended_records[0x66])[0] / 10000000
         last_modified_date = (
@@ -3363,16 +3450,6 @@ class ControllerBuilder(L5xElementBuilder):
             major_rev = "0"
             minor_rev = "0"
 
-        comm_path = _comm_path_prefix
-        if comm_path and comm_path.casefold().endswith("\\backplane\\"):
-            slots = [m._slot for m in modules if m.major_fault == "true"]
-            if len(slots) == 1 and slots[0] not in (None, 0xFFFFFFFF):
-                comm_path += str(slots[0])
-            else:
-                log.warning("Controller {}: omitting incomplete backplane CommPath without a known slot",
-                            controller_name)
-                comm_path = None
-
         controller = Controller(
             controller_name,
             "Target",
@@ -3416,11 +3493,22 @@ class ControllerBuilder(L5xElementBuilder):
             except ValueError as exc:
                 module_issues.append(dict(code='module-order', owner=controller_name, reason=str(exc)))
         controller._module_issues = module_issues
+        from acd.l5x.controller_fields import change_mask
+        fields = [bytes(a.value) for a in r.extended_records if a.attribute_id == 1]
+        mask = change_mask(r.cip_type, getattr(r, 'record_format_version', None), fields)
+        if mask is not None:
+            controller._security_mask = mask
+        controller._verified_redundancy_enabled = (r.cip_type == 0x8e and
+            {99: 135, 103: 136}.get(r.record_format_version) == len(_ctrl_ext001) and _ctrl_ext001[14] == 1)
         controller._internal_tags = internal_tags
         controller._skipped_tags = skipped_tags
         from acd.l5x.controller_fields import description_xml, topology
         controller._description_xml = description_xml(comment_results)
-        controller._metadata_problems = []
+        controller._metadata_problems = route_problems + metadata_problems
+        try:
+            controller.aois = ordered_aoi_definitions(controller.aois)
+        except ValueError as exc:
+            controller._metadata_problems.append(str(exc))
         try:
             if len(modes) > 1:
                 raise ValueError("Conflicting controller Ethernet topology attributes")
@@ -3428,6 +3516,8 @@ class ControllerBuilder(L5xElementBuilder):
         except ValueError as exc:
             controller._metadata_problems.append(str(exc))
             log.warning("Controller {}: {}", controller_name, exc)
+        from acd.l5x.tag_classes import apply_controller_classes
+        apply_controller_classes(controller, self._cur, root_id)
         return controller
 
 
@@ -3489,8 +3579,10 @@ class ProjectBuilder:
             "NoRawData L5KData DecoratedData ForceProtectedEncoding AllProjDocTrans"
         )
         if self.controller is not None:
-            from acd.l5x.controller_fields import apply_controller_slot
+            from acd.l5x.controller_fields import apply_controller_slot, apply_standard_5580_capabilities, apply_quick_settings
             apply_controller_slot(rslogix_content_element, self.controller)
+            apply_standard_5580_capabilities(rslogix_content_element, self.controller)
+            apply_quick_settings(rslogix_content_element, self.controller, software_revision)
         return RSLogix5000Content(
             target_name,
             self.controller,
