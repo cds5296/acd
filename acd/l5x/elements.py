@@ -886,17 +886,21 @@ class Module(L5xElement):
         key = (self.vendor, self.product_type, self.product_code)
         self._missing_slot_ports = []
         port_defs = PORT_STRUCTURES.get(key)
-        from acd.l5x.module_profile import physical_xml
+        from acd.l5x.module_profile import chassis_port_xml, physical_xml
         source = physical_xml(self, port_defs)
         if source is not None:
             return source
-        if port_defs is None:
+        chassis = chassis_port_xml(self)
+        if not port_defs and not chassis:
             return '<Ports/>'
 
         is_root = (self.major_fault == "true")
         port_parts: List[str] = []
 
-        for pd in port_defs:
+        for pd in port_defs or ():
+            if pd.port_id in chassis:
+                port_parts.append(chassis.pop(pd.port_id))
+                continue
             # --- Upstream direction ---
             # Root modules (self-parenting CPU) have all ports downstream.
             # For other modules: if upstream_fixed=True, use the static upstream_port value.
@@ -947,6 +951,7 @@ class Module(L5xElement):
                     f'<Port Id="{pd.port_id}"{addr_attr} Type="{pd.port_type}" Upstream="{upstream_str}"/>\n'
                 )
 
+        port_parts.extend(chassis.values())
         return f'<Ports>\n{"".join(port_parts)}</Ports>\n'
 
     def _bus_xml(self, pd, is_upstream: bool) -> str:
@@ -1774,10 +1779,16 @@ class ModuleBuilder(L5xElementBuilder):
                 ip_address = e1[0x32:0x32 + ip_len].rstrip(b"\x00").decode("ascii", errors="replace")
         profile = None
         profile_problem = None
-        if r.record_format_version == 166 and len(e1) == 946:
+        chassis_profile = None
+        chassis_layout = (r.record_format_version == 173
+                          and getattr(r, '_terminal_module_size', len(e1)) == 1504)
+        if chassis_layout or (r.record_format_version == 166 and len(e1) == 946):
             from acd.l5x.module_profile import owned_profile
             try:
-                profile = owned_profile(self._profile_records, e1)
+                if chassis_layout:
+                    chassis_profile = owned_profile(self._profile_records, e1, chassis_only=True)
+                else:
+                    profile = owned_profile(self._profile_records, e1)
             except (ValueError, KeyError, EOFError, struct.error) as exc:
                 profile_problem = str(exc)
         if not ip_address and profile is not None:
@@ -1919,6 +1930,7 @@ class ModuleBuilder(L5xElementBuilder):
             except (ValueError, EOFError, struct.error) as error:
                 module._connection_issues.append(dict(code='module-config-script', owner=name, reason=str(error)))
         module._record_oid = self._object_id
+        module._chassis_profile = chassis_profile
         module._physical_profile = profile
         module._profile_problem = profile_problem
         if profile is not None:
