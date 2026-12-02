@@ -3588,6 +3588,10 @@ class ControllerBuilder(L5xElementBuilder):
                                                                'Ports/Port/@SafetyNetwork']))
                     continue
                 name = '?' if db_name.startswith('$') and db_name.endswith('$') else db_name
+                if getattr(parsed, '_terminal_module_size', len(metadata)) > len(metadata):
+                    module_issues.append(dict(code='module-descriptor-tail', owner=db_name,
+                                              object_id=mod_oid,
+                                              reason='Final module descriptor word is outside the bounded Rx record'))
                 sources.append((name, mod_oid, parsed, metadata))
 
             from acd.l5x.module_profile import profile_records
