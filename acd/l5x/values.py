@@ -377,6 +377,8 @@ def attach_values(controller, cursor, layouts, problems, *, comps_path=None):
             all_types.update(tag._data_types_map)
     repair_bit_targets(all_types, layouts, problems)
     encoder.data_types = all_types
+    from acd.l5x.aoi_instance import instance_encoders, instance_prefix
+    instances = instance_encoders(controller, cursor, encoder)
     for owner, tags in owners:
         for tag in tags:
             tag._value_xml = ''
@@ -392,6 +394,13 @@ def attach_values(controller, cursor, layouts, problems, *, comps_path=None):
                     unresolved.append(dict(owner=owner, tag=tag.name, data_type='MESSAGE', reason=tag._value_problem))
                     continue
                 dti = tag._data_table_instance
+                key = (tag.data_type or '').upper()
+                if not tag.dimensions and key in instances:
+                    projected = instances[key]
+                    raw = instance_prefix(cursor, tag, layouts[key].size, projected.size(key))
+                    if raw is not None:
+                        tag._value_xml = projected.encode(tag.data_type, raw, radix=tag.radix)
+                        continue
                 if dti not in cache:
                     cache[dti] = source_value(cursor, dti)
                 data = cache[dti]
