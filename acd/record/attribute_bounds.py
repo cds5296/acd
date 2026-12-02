@@ -51,7 +51,11 @@ class AmbiguousModuleLink(ValueError):
 
 
 def complete_attributes(raw):
-    if len(raw) < 82 or struct.unpack_from('<H', raw, 10)[0] not in COUNTED_TYPES:
+    if len(raw) < 82:
+        return None
+    revision, record_class = struct.unpack_from('<HH', raw, 8)
+    message = (revision, record_class) == (7, 0x8d)
+    if record_class not in COUNTED_TYPES and not message:
         return None
     declared, count = struct.unpack_from('<II', raw, 74)
     if count > (len(raw) - 82) // 8:
@@ -66,6 +70,15 @@ def complete_attributes(raw):
             return None
         attrs.append((key, bytes(raw[position + 8:end])))
         position = end
+    if message:
+        if not attrs or attrs[0][0] != 1 or len(attrs[0][1]) != 354:
+            return None
+        if attrs[-1][0] not in (0x65, 0x70):
+            # A second v7 layout puts the one-byte mode after both operands
+            # and the two words. This path still requires explicit counted mode.
+            if ([key for key, _ in attrs] != [1, 0x65, 0x70, 0x66, 0x67, 0x68]
+                    or [len(value) for _, value in attrs[-3:]] != [2, 2, 1]):
+                return None
     if position not in (declared + 74, declared + 78):
         return None
     if len(raw) - position not in (0, 4):

@@ -13,7 +13,7 @@ import xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape, quoteattr
 
 from loguru import logger as log
-from acd.l5x.numeric_values import dimensions as parse_dimensions, source_value
+from acd.l5x.numeric_values import dimensions as parse_dimensions, number_text, real_l5k, source_value
 
 PRIMITIVES = {'BOOL': ('B', 1), 'SINT': ('b', 1), 'INT': ('h', 2), 'DINT': ('i', 4),
               'LINT': ('q', 8), 'USINT': ('B', 1), 'UINT': ('H', 2), 'UDINT': ('I', 4),
@@ -133,7 +133,9 @@ def _escape_byte(value):
 def _real(value, kind):
     if not math.isfinite(value):
         raise UnresolvedValue('non-finite REAL encoding is not yet verified')
-    text = f'{value:.8e}' if kind == 'REAL' else f'{value:.17e}'
+    if kind == 'REAL':
+        return real_l5k(value)
+    text = f'{value:.17e}'
     return re.sub(r'e([+-])(\d+)$', lambda m: 'e' + m[1] + m[2].zfill(3), text)
 
 
@@ -154,7 +156,7 @@ class ValueEncoder:
             raise UnresolvedValue(f'recursive layout for {kind}')
         return self.layouts[upper].size
 
-    def decode(self, kind, data, offset=0, dimensions=(), stack=()):
+    def decode(self, kind, data, offset=0, dimensions=(), stack=(), *, visible_only=False):
         upper = kind.upper()
         if dimensions:
             count = math.prod(dimensions)
@@ -162,11 +164,14 @@ class ValueEncoder:
                 raise UnresolvedValue('unsupported array size')
             size = self.size(kind, stack)
             if upper == 'BOOL':
-                packed = _read(data, offset, ((count + 31) // 32) * 4)
+                width = (count + 7) // 8 if visible_only else ((count + 31) // 32) * 4
+                packed = _read(data, offset, width)
                 values = [('scalar', 'BOOL', (packed[i // 8] >> (i % 8)) & 1) for i in range(count)]
             else:
-                _read(data, offset, count * size)
-                values = [self.decode(kind, data, offset + i * size, stack=stack) for i in range(count)]
+                if not visible_only:
+                    _read(data, offset, count * size)
+                values = [self.decode(kind, data, offset + i * size, stack=stack,
+                                      visible_only=visible_only) for i in range(count)]
             return 'array', kind, dimensions, values
         if upper in UNSUPPORTED:
             raise UnresolvedValue(f'{kind} configuration format is not decoded')
@@ -183,14 +188,16 @@ class ValueEncoder:
         layout = self.layouts.get(upper)
         if not layout:
             raise UnresolvedValue(f'missing layout for {kind}')
-        _read(data, offset, layout.size)
+        if not visible_only:
+            _read(data, offset, layout.size)
         if layout.string_capacity is not None:
             if not 0 <= layout.string_capacity <= layout.size - 4:
                 raise UnresolvedValue('String capacity exceeds its containing layout')
             length = struct.unpack('<i', _read(data, offset, 4))[0]
             if not 0 <= length <= layout.string_capacity:
                 raise UnresolvedValue('STRING LEN is outside its stored capacity')
-            return 'string', layout.name, length, _read(data, offset + 4, layout.string_capacity)
+            width = length if visible_only else layout.string_capacity
+            return 'string', layout.name, length, _read(data, offset + 4, width)
         members = []
         for member in layout.members:
             width = member.bit // 8 + 1 if member.bit is not None else self.size(member.data_type, stack + (upper,)) * (math.prod(member.dimensions) if member.dimensions else 1)
@@ -198,12 +205,14 @@ class ValueEncoder:
                 width = ((math.prod(member.dimensions) + 31) // 32) * 4
             if member.offset < 0 or member.offset + width > layout.size:
                 raise UnresolvedValue('member exceeds containing layout')
+            if member.hidden and visible_only:
+                continue
             if member.bit is not None:
                 byte = _read(data, offset + member.offset + member.bit // 8, 1)[0]
                 node = 'scalar', 'BOOL', (byte >> (member.bit % 8)) & 1
             else:
                 node = self.decode(member.data_type, data, offset + member.offset,
-                                   member.dimensions, stack + (upper,))
+                                   member.dimensions, stack + (upper,), visible_only=visible_only)
             members.append((member, node))
         return 'structure', layout.name, members
 
@@ -236,7 +245,7 @@ class ValueEncoder:
             if radix not in (None, 'Float'):
                 raise UnresolvedValue(f'Unsupported {kind} display radix: {radix}')
             _real(value, upper)
-            return 'Float', format(value, '.9g' if upper == 'REAL' else '.17g')
+            return 'Float', number_text(value, upper)
         if radix is None:
             radix = 'Decimal'
         if radix not in ('Decimal', 'Hex', 'Binary', 'Octal'):
@@ -298,7 +307,25 @@ class ValueEncoder:
                 parts.append(self.decorated(item, member.name, getattr(declared, 'radix', None)))
         return f'<{tag}{name} DataType={quoteattr(kind)}>' + ''.join(parts) + f'</{tag}>'
 
-    def encode(self, kind, data, dimensions=None, radix=None, *, include_l5k=True):
+    def decorated_prefix(self, kind, shape, prefix):
+        """Decode every visible field, without reading inaccessible backing bytes."""
+        layout = self.layouts[kind.upper()]
+        count = math.prod(shape)
+        if not 1 <= count <= 1000000 or len(prefix) != layout.size * count - 4:
+            raise UnresolvedValue('Incomplete value prefix disagrees with declared storage')
+        if layout.string_capacity is None and not any(not m.hidden for m in layout.members):
+            raise UnresolvedValue('Layout has no verified visible members')
+        node = self.decode(kind, prefix, dimensions=shape, visible_only=True)
+        if node[0] == 'string':
+            return self.active_string_xml(node)
+        return '<Data Format="Decorated">' + self.decorated(node) + '</Data>'
+
+    @staticmethod
+    def active_string_xml(node, element='Data'):
+        active = ''.join(_escape_byte(b) for b in node[3][:node[2]])
+        return f'<{element} Format="String" Length="{node[2]}">' + _cdata("'" + active + "'") + f'</{element}>'
+
+    def encode(self, kind, data, dimensions=None, radix=None, *, default_data=False, include_l5k=True):
         if not kind:
             raise UnresolvedValue('Missing declared data type')
         shape = parse_dimensions(dimensions)
@@ -309,14 +336,37 @@ class ValueEncoder:
         if len(data) != expected:
             raise UnresolvedValue('value buffer size does not match declared layout')
         node = self.decode(kind, data, dimensions=shape)
-        l5k = '<Data Format="L5K">' + _cdata(self.l5k(node)) + '</Data>' if include_l5k else ''
+        element = 'DefaultData' if default_data else 'Data'
+        l5k = f'<{element} Format="L5K">' + _cdata(self.l5k(node)) + f'</{element}>' if include_l5k else ''
         if node[0] == 'string':
-            active = ''.join(_escape_byte(b) for b in node[3][:node[2]])
-            return l5k + f'<Data Format="String" Length="{node[2]}">' + _cdata("'" + active + "'") + '</Data>'
-        return l5k + '<Data Format="Decorated">' + self.decorated(node, radix=radix) + '</Data>'
+            return l5k + self.active_string_xml(node, element)
+        if default_data and node[:2] == ('scalar', 'BOOL') and radix == 'Binary':
+            decorated = f'<DataValue DataType="BOOL" Radix="Binary" Value="{node[2]}"/>'
+        else:
+            decorated = self.decorated(node, radix=radix)
+        return l5k + f'<{element} Format="Decorated">' + decorated + f'</{element}>'
 
 
-def attach_values(controller, cursor, layouts, problems):
+def bounded_value_prefix(cursor, oid, expected):
+    from acd.record.rx import RxGeneric
+    rows = cursor.execute('SELECT record FROM comps WHERE object_id=?', (oid,)).fetchall()
+    if len(rows) != 1:
+        return None
+    raw = bytes(rows[0][0])
+    record = RxGeneric.from_bytes(raw)
+    attrs = record.extended_records
+    if (getattr(record, 'record_format_version', None) != 36 or record.cip_type not in (0x68, 0x6a)
+            or record.count_record != 4 or len(raw) != record.len_record + 74
+            or [(a.attribute_id, a.len_value) for a in attrs] != [(1, 286), (100, 16), (101, 2)]):
+        return None
+    start = 82 + sum(8 + a.len_value for a in attrs)
+    if raw[start:start + 8] != struct.pack('<II', 0x66, expected):
+        return None
+    value = raw[start + 8:]
+    return value if len(value) == expected - 4 else None
+
+
+def attach_values(controller, cursor, layouts, problems, *, comps_path=None):
     encoder = ValueEncoder(layouts, {}, {aoi.name.upper() for aoi in controller.aois})
     unresolved = []
     owners = [('Controller', controller.tags)] + [('Program:' + p.name, p.tags) for p in controller.programs]
@@ -327,6 +377,8 @@ def attach_values(controller, cursor, layouts, problems):
             all_types.update(tag._data_types_map)
     repair_bit_targets(all_types, layouts, problems)
     encoder.data_types = all_types
+    from acd.l5x.aoi_instance import instance_encoders, instance_prefix
+    instances = instance_encoders(controller, cursor, encoder)
     for owner, tags in owners:
         for tag in tags:
             tag._value_xml = ''
@@ -336,14 +388,40 @@ def attach_values(controller, cursor, layouts, problems):
                 continue
             try:
                 tag._value_problem = None
+                if (tag.data_type or '').upper() == 'MESSAGE':
+                    from acd.l5x.message_fields import attach_preview
+                    attach_preview(cursor, tag, controller.modules, encoder)
+                    unresolved.append(dict(owner=owner, tag=tag.name, data_type='MESSAGE', reason=tag._value_problem))
+                    continue
                 dti = tag._data_table_instance
+                key = (tag.data_type or '').upper()
+                if not tag.dimensions and key in instances:
+                    projected = instances[key]
+                    raw = instance_prefix(cursor, tag, layouts[key].size, projected.size(key))
+                    if raw is not None:
+                        tag._value_xml = projected.encode(tag.data_type, raw, radix=tag.radix)
+                        continue
                 if dti not in cache:
                     cache[dti] = source_value(cursor, dti)
                 data = cache[dti]
                 tag._value_xml = encoder.encode(tag.data_type, data, tag.dimensions, tag.radix)
             except (ValueError, KeyError, EOFError, struct.error) as exc:
                 tag._value_problem = str(exc)
-                unresolved.append({'owner': owner, 'tag': tag.name, 'data_type': tag.data_type, 'reason': str(exc)})
+                layout = layouts.get((tag.data_type or '').upper())
+                if layout and str(exc) == 'Missing or ambiguous value attribute':
+                    try:
+                        shape = parse_dimensions(tag.dimensions)
+                        prefix = bounded_value_prefix(cursor, dti, layout.size * math.prod(shape))
+                        if prefix is not None:
+                            tag._value_xml = encoder.decorated_prefix(tag.data_type, shape, prefix)
+                            content = 'Active STRING bytes' if layout.string_capacity is not None else 'All visible members'
+                            tag._value_problem = content + ' exported; L5K backing storage is incomplete'
+                    except (ValueError, EOFError, struct.error) as problem:
+                        tag._value_problem = str(problem)
+                unresolved.append({'owner': owner, 'tag': tag.name, 'data_type': tag.data_type, 'reason': tag._value_problem})
+    if comps_path is not None:
+        from acd.l5x.aoi_defaults import attach_defaults
+        attach_defaults(controller, cursor, encoder, comps_path)
     attach_io_values(controller, cursor, encoder)
     controller._unresolved_values = unresolved
     if unresolved:

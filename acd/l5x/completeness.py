@@ -68,12 +68,19 @@ def assess(project):
                 problem = getattr(tag, '_value_problem', None)
                 if problem or not (getattr(tag, '_value_xml', '') or getattr(tag, '_source_value_xml', '')):
                     add('tag-value', owner.name + '/' + tag.name, problem or 'Source value is not decoded')
+            if getattr(tag, '_constant_issue', None):
+                add('tag-constant', owner.name + '/' + tag.name, tag._constant_issue)
     for entry in getattr(controller, '_annotation_problems', []):
         issues.append(dict(code='tag-annotation', owner=controller.name, reason=entry[0], source=entry[1:]))
     for aoi in controller.aois:
         issues.extend(getattr(aoi, '_unreadable_routines', []))
         issues.extend(getattr(aoi, '_declaration_issues', []))
-        add('aoi-configuration', aoi.name, 'AOI class, postscan and enable-in-false settings are not decoded')
+        pending = [] if getattr(aoi, 'cls', None) is not None else ['class']
+        for attr in ('execute_postscan', 'execute_enable_in_false'):
+            if getattr(aoi, attr, None) is None:
+                pending.append(attr)
+        if pending:
+            add('aoi-configuration', aoi.name, 'Unverified AOI settings: ' + ', '.join(pending))
     for entry in getattr(project, '_st_diagnostics', []):
         if 'reference_id' in entry:
             issues.append(dict(entry, code='st-reference'))
@@ -84,7 +91,7 @@ def assess(project):
     for scope, owner in owners:
         for routine in owner.routines:
             if routine.type not in ('RLL', 'ST'):
-                add('routine-body', owner.name + '/' + routine.name, 'Unsupported executable routine type ' + routine.type)
+                add('routine-body', owner.name + '/' + routine.name, getattr(routine, '_graph_issue', 'Unsupported executable routine type ' + routine.type))
             for number, text in enumerate(routine.rungs):
                 for token in re.findall(r'@([0-9A-Fa-f]+)@', text or ''):
                     oid = int(token, 16)
