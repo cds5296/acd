@@ -42,9 +42,9 @@ def declaration_metadata(record):
     return fields[0]
 
 
-def absent_scan_modes(cursor, owner, definition):
+def absent_scan_modes(cursor, owner, definition, modes=('postscan', 'enableinfalse')):
     """Undefined optional routines cannot have their Execute checkbox selected."""
-    unknown = (None, None)
+    unknown = (None,) * len(modes)
     if (getattr(definition, 'cip_type', None), getattr(definition, 'record_format_version', None)) != (0x338, 21):
         return unknown
     groups = cursor.execute(
@@ -64,4 +64,4 @@ def absent_scan_modes(cursor, owner, definition):
         names.add(key)
     if 'logic' not in names:
         return unknown
-    return tuple(None if name in names else 'false' for name in ('postscan', 'enableinfalse'))
+    return tuple(None if name in names else 'false' for name in modes)

@@ -3019,12 +3019,14 @@ class AoiBuilder(L5xElementBuilder):
                                        ('Description', 'RevisionNote', 'AdditionalHelpText'))
             declaration_issues.extend(issues)
 
-        postscan, enable_false = absent_scan_modes(self._cur, self._object_id, _r_aoi)
+        absent_prescan, postscan, enable_false = absent_scan_modes(
+            self._cur, self._object_id, _r_aoi, ('prescan', 'postscan', 'enableinfalse'))
+        prescan = execution_word(exts, 0x194) if 0x194 in exts else absent_prescan
         aoi = AOI(
             name, name, revision,
             meta["revision_extension"],
             vendor,
-            execution_word(exts, 0x194), postscan, enable_false,
+            prescan, postscan, enable_false,
             meta["created_date"], meta["created_by"],
             meta["edited_date"], meta["edited_by"],
             meta["software_revision"],
