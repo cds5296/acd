@@ -117,6 +117,8 @@ def assess(project):
         for routine in owner.routines:
             for issue in getattr(routine, '_documentation_issues', ()):
                 issues.append(dict(issue, owner=owner.name + '/' + routine.name))
+            if getattr(routine, '_read_problem', None):
+                add('unreadable-aoi-routine' if scope == 'AOI' else 'unreadable-routine', owner.name + '/' + routine.name, routine._read_problem)
             if routine.type not in ('RLL', 'ST'):
                 add('routine-body', owner.name + '/' + routine.name, getattr(routine, '_graph_issue', 'Unsupported executable routine type ' + routine.type))
             for number, text in enumerate(routine.rungs):
@@ -127,6 +129,7 @@ def assess(project):
                                        reason=reference_errors.get(oid, 'Unresolved object reference')))
     issues.extend(getattr(controller, '_visibility_issues', ()))
     issues.extend(getattr(controller, '_task_issues', []))
+    issues.extend(getattr(project, '_rung_read_issues', []))
     issues.extend(getattr(controller, '_module_issues', []))
     for module in controller.modules:
         if getattr(module, 'inhibited', False) is None:

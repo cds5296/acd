@@ -12,6 +12,8 @@ from sqlite3 import Cursor
 from typing import List, Tuple, Dict, Union, Optional
 
 from acd.l5x.safety_networks import decode as decode_safety_networks, port_attributes
+from acd.record.rx import read_definition_record
+from acd.l5x.conversion_notes import ConversionNotes
 from acd.l5x.module_descriptor import ModuleDescriptorError, read_module_descriptor
 from loguru import logger as log
 
@@ -1032,20 +1034,22 @@ class Routine(L5xElement):
 
 @dataclass
 class AOI(L5xElement):
+    # Attributes and sections set to None are omitted from the XML. A
+    # source-protected AOI uses None for everything that is stored encrypted.
     name: str
-    revision: str
-    revision_extension: Union[str, None]  # None if absent (omitted from XML)
-    vendor: Union[str, None]  # None if absent (omitted from XML)
-    execute_prescan: str
-    execute_postscan: str
-    execute_enable_in_false: str
-    created_date: str
-    created_by: str
-    edited_date: str
-    edited_by: str
-    software_revision: str
-    parameters: List[Parameter]
-    local_tags: List[LocalTag]
+    revision: Union[str, None]
+    revision_extension: Union[str, None]
+    vendor: Union[str, None]
+    execute_prescan: Union[str, None]
+    execute_postscan: Union[str, None]
+    execute_enable_in_false: Union[str, None]
+    created_date: Union[str, None]
+    created_by: Union[str, None]
+    edited_date: Union[str, None]
+    edited_by: Union[str, None]
+    software_revision: Union[str, None]
+    parameters: Union[List[Parameter], None]
+    local_tags: Union[List[LocalTag], None]
     routines: List[Routine]
     _description: Union[str, None] = field(default=None)
     _revision_note: str = field(default="")
@@ -2592,9 +2596,22 @@ def routine_type_enum(idx: int) -> str:
     return "Typeless"
 
 
+def _routine_owner_name(cur: Cursor, collection_id: int) -> str:
+    # A routine's parent is its routine collection, whose parent is the
+    # owning program or Add-On Instruction.
+    cur.execute(
+        "SELECT o.comp_name FROM comps c JOIN comps o ON o.object_id = c.parent_id "
+        "WHERE c.object_id=?",
+        (collection_id,),
+    )
+    row = cur.fetchone()
+    return row[0] if row else ""
+
+
 @dataclass
 class RoutineBuilder(L5xElementBuilder):
     _rung_keys: Optional[Dict[int, Optional[int]]] = None
+    _notes: ConversionNotes = field(default_factory=ConversionNotes)
 
     def build(self) -> Routine:
         self._cur.execute(
@@ -2604,9 +2621,29 @@ class RoutineBuilder(L5xElementBuilder):
         results = self._cur.fetchall()
 
         try:
-            r = RxGeneric.from_bytes(results[0][3])
-        except Exception as e:
-            return Routine(results[0][0], results[0][0], "", [])
+            r = read_definition_record(results[0][3])
+        except Exception:
+            r = None
+        if r is None or getattr(r, 'protected', False):
+            # A source-protected routine's attributes are encrypted, but its
+            # 60-byte main record is intact, so the routine type can still be
+            # read from it (0x30 of the main record, which starts at 14). An
+            # unreadable record gets the same fallback.
+            raw = bytes(results[0][3])
+            routine_type = (
+                routine_type_enum(struct.unpack_from("<H", raw, 14 + 0x30)[0])
+                if len(raw) >= 74
+                else ""
+            )
+            owner = _routine_owner_name(self._cur, results[0][2])
+            self._notes.warn_grouped(
+                "Routines whose content could not be read (likely source-protected), "
+                "exported with no rungs",
+                f"{owner + '/' if owner else ''}{results[0][0]}",
+            )
+            routine = Routine(results[0][0], results[0][0], routine_type, [])
+            routine._read_problem = "Protected routine body" if r is not None else "Unreadable routine body"
+            return routine
 
         record = results[0][3]
         name = results[0][0]
@@ -2771,9 +2808,83 @@ def _parse_aoi_nameless(data: bytes) -> dict:
     return result
 
 
+def _aoi_data_type_description(cur, name: str) -> Union[str, None]:
+    """Description of an AOI read from its backing data type's comments.
+
+    A source-protected AOI keeps its own comments encrypted, but the data
+    type that Logix creates for it (same name, in RxDataTypeCollection) holds
+    the same description in plain text.
+    """
+    cur.execute(
+        "SELECT c.record FROM comps c JOIN comps p ON c.parent_id = p.object_id "
+        "WHERE p.comp_name='RxDataTypeCollection' AND c.comp_name=?",
+        (name,),
+    )
+    row = cur.fetchone()
+    if row is None:
+        return None
+    try:
+        r = RxGeneric.from_bytes(bytes(row[0]))
+    except Exception:
+        return None
+    cur.execute(
+        "SELECT record_string FROM comments WHERE parent=? AND member_ref=0 "
+        "AND record_type=1 AND object_id=1 AND tag_reference='' LIMIT 1",
+        ((r.comment_id * 0x10000) + r.cip_type,),
+    )
+    desc_row = cur.fetchone()
+    return desc_row[0] if desc_row and desc_row[0] else None
+
+
 @dataclass
 class AoiBuilder(L5xElementBuilder):
     _rung_keys: Optional[Dict[int, Optional[int]]] = None
+    _notes: ConversionNotes = field(default_factory=ConversionNotes)
+
+    def _routines(self, name):
+        routines = []
+        unreadable_routines = []
+        # --- Extract Routines from RxRoutineCollection ---
+        self._cur.execute(
+            "SELECT object_id FROM comps WHERE parent_id="
+            + str(self._object_id)
+            + " AND comp_name='RxRoutineCollection'"
+        )
+        routine_coll_row = self._cur.fetchone()
+        if routine_coll_row:
+            routine_coll_oid = routine_coll_row[0]
+            self._cur.execute(
+                "SELECT object_id, comp_name FROM comps WHERE parent_id=?", (routine_coll_oid,)
+            )
+            for child_oid, routine_name in self._cur.fetchall():
+                try:
+                    routines.append(RoutineBuilder(self._cur, child_oid, self._rung_keys, _notes=self._notes).build())
+                except Exception as exc:
+                    unreadable_routines.append(dict(code='unreadable-aoi-routine', object_id=child_oid,
+                                                    owner=f'{name}/{routine_name}', reason=str(exc) or type(exc).__name__))
+        return routines, unreadable_routines
+
+    def _build_protected(self, name: str) -> AOI:
+        # Only the name, the description (via the backing data type) and the
+        # routine names and types are stored readably. Revision, vendor,
+        # dates, help text and the parameter/local-tag split are encrypted,
+        # so they are left out rather than guessed.
+        self._notes.warn(
+            f"Add-On Instruction '{name}' is source-protected: its revision, vendor, "
+            "dates, help text, parameters and local tags are encrypted and were left "
+            "out; only its name, description and routine names were exported"
+        )
+        routines, problems = self._routines(name)
+        aoi = AOI(
+            name, name, None, None, None,
+            None, None, None,
+            None, None, None, None, None,
+            None, None, routines,
+            _aoi_data_type_description(self._cur, name),
+            "",
+        )
+        aoi._unreadable_routines = problems + [dict(code="protected-aoi", owner=name, object_id=self._object_id, reason="Source-protected AOI configuration")]
+        return aoi
 
     def build(self) -> AOI:
         self._cur.execute(
@@ -2784,6 +2895,12 @@ class AoiBuilder(L5xElementBuilder):
 
         aoi_record = bytes(results[0][3])
         name = results[0][0]
+        try:
+            _r_aoi = read_definition_record(aoi_record)
+        except Exception:
+            _r_aoi = None
+        if getattr(_r_aoi, 'protected', False):
+            return self._build_protected(name)
 
         # --- Revision (major.minor) from ext[0x01] ---
         exts = {}
@@ -2819,8 +2936,6 @@ class AoiBuilder(L5xElementBuilder):
         from acd.l5x.aoi_contract import absent_scan_modes, execution_word
         parameters: List[Parameter] = []
         local_tags: List[LocalTag] = []
-        routines: List[Routine] = []
-        unreadable_routines = []
 
         # --- Extract Parameters and LocalTags from RxTagCollection ---
         self._cur.execute(
@@ -2865,24 +2980,7 @@ class AoiBuilder(L5xElementBuilder):
                     declaration_issues.append(dict(code='aoi-declaration', owner=name + '/' + names[child_oid],
                                                    object_id=child_oid, reason=str(exc)))
 
-        # --- Extract Routines from RxRoutineCollection ---
-        self._cur.execute(
-            "SELECT object_id FROM comps WHERE parent_id="
-            + str(self._object_id)
-            + " AND comp_name='RxRoutineCollection'"
-        )
-        routine_coll_row = self._cur.fetchone()
-        if routine_coll_row:
-            routine_coll_oid = routine_coll_row[0]
-            self._cur.execute(
-                "SELECT object_id, comp_name FROM comps WHERE parent_id=?", (routine_coll_oid,)
-            )
-            for child_oid, routine_name in self._cur.fetchall():
-                try:
-                    routines.append(RoutineBuilder(self._cur, child_oid, self._rung_keys).build())
-                except Exception as exc:
-                    unreadable_routines.append(dict(code='unreadable-aoi-routine', object_id=child_oid,
-                                                    owner=f'{name}/{routine_name}', reason=str(exc) or type(exc).__name__))
+        routines, unreadable_routines = self._routines(name)
 
         # --- Description + RevisionNote ---
         from acd.l5x.owner_docs import read_notes
