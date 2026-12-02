@@ -112,9 +112,10 @@ def attach_configs(controller,cursor,encoder):
                 size = config_size(prefix, extent)
                 value = ''
                 missing = 'backing storage is incomplete'
-                if tag.data_type.upper() in encoder.layouts:
+                decode_prefix = getattr(encoder, 'decorated_prefix', None)
+                if decode_prefix is not None and tag.data_type.upper() in encoder.layouts:
                     try:
-                        value = encoder.decorated_prefix(tag.data_type, shape, prefix)
+                        value = decode_prefix(tag.data_type, shape, prefix)
                     except ValueError as exc:
                         missing += '; Decorated value unavailable: ' + str(exc)
                 m._config_xml = f'<ConfigTag ConfigSize="{size}" ExternalAccess="{access}">{notes}{value}</ConfigTag>'
