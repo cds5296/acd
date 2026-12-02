@@ -921,6 +921,9 @@ class Routine(L5xElement):
     _st_lines: List[Tuple[int, str]] = field(default_factory=list)
 
     def to_xml(self) -> str:
+        if self.type in ("FBD", "SFC") and getattr(self, "_graph_xml", None):
+            return (f'<Routine Name="{_escape_xml_attr(self.name)}" Type="{self.type}">\n'
+                    f'{self._graph_xml}\n</Routine>')
         if self.type == "ST":
             lines = []
             for number, text in self._st_lines:

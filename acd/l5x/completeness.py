@@ -84,7 +84,7 @@ def assess(project):
     for scope, owner in owners:
         for routine in owner.routines:
             if routine.type not in ('RLL', 'ST'):
-                add('routine-body', owner.name + '/' + routine.name, 'Unsupported executable routine type ' + routine.type)
+                add('routine-body', owner.name + '/' + routine.name, getattr(routine, '_graph_issue', 'Unsupported executable routine type ' + routine.type))
             for number, text in enumerate(routine.rungs):
                 for token in re.findall(r'@([0-9A-Fa-f]+)@', text or ''):
                     oid = int(token, 16)
