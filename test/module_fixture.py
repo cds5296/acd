@@ -17,16 +17,17 @@ def module_descriptor(slot=0, mask=0, network=0):
     return data
 
 
-def _component(oid, parent, name, record):
+def _component(oid, parent, name, record, excluded_word=False, trailer=b''):
     body = bytearray(148) + record
-    struct.pack_into('<I', body, 0, len(body))
+    struct.pack_into('<I', body, 0, len(body) - 4 * excluded_word)
     struct.pack_into('<HHIII', body, 8, 0, 256, 0, oid, parent)
     encoded = (name + '\0').encode('utf-16-le')
     body[24:24 + len(encoded)] = encoded
-    return struct.pack('<HI', 0xfafa, 6 + len(body)) + body
+    return struct.pack('<HI', 0xfafa, 6 + len(body) + len(trailer)) + body + trailer
 
 
-def module_acd(directory, descriptors, *, final_padding=True, profile=None):
+def module_acd(directory, descriptors, *, final_padding=True, profile=None,
+               revision=166, excluded_word=False, trailer=b''):
     source = Path(__file__).resolve().parents[1] / 'resources' / 'ACDTestsWithAOI.ACD'
     export = ExportL5x(source, str(directory / 'source-db'))
     try:
@@ -47,7 +48,7 @@ def module_acd(directory, descriptors, *, final_padding=True, profile=None):
         export._db.close()
 
     rx = bytearray(82)
-    struct.pack_into('<HHH', rx, 8, 166, 0x69, 0xcafe)
+    struct.pack_into('<HHH', rx, 8, revision, 0x69, 0xcafe)
     for descriptor in descriptors:
         value = bytearray(descriptor)
         if len(value) >= 26:
@@ -55,12 +56,12 @@ def module_acd(directory, descriptors, *, final_padding=True, profile=None):
         rx.extend(struct.pack('<II', 1, len(value)) + value)
     if final_padding:
         rx.extend(struct.pack('<II8x', 2, 8))
-    struct.pack_into('<II', rx, 74, len(rx) - 74, len(descriptors) + int(final_padding))
+    struct.pack_into('<II', rx, 74, len(rx) - 74 - 4 * excluded_word, len(descriptors) + int(final_padding))
 
     compressed = files['Comps.Dat'].startswith(b'\x1f\x8b')
     dat = gzip.decompress(files['Comps.Dat']) if compressed else files['Comps.Dat']
     dat = bytearray(dat[:struct.unpack_from('<I', dat, 8)[0] + 1])
-    dat.extend(_component(0xc0debeef, collection, 'TestModule', rx))
+    dat.extend(_component(0xc0debeef, collection, 'TestModule', rx, excluded_word, trailer))
     if profile is not None:
         instance, xml = profile
         data = bytearray(82)

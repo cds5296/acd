@@ -1864,7 +1864,8 @@ class ModuleBuilder(L5xElementBuilder):
         from acd.l5x.module_inhibition import inhibition
         identity = (vendor, product_type, product_code)
         table = CATALOG_NUMBERS if self._catalog_table is None else self._catalog_table
-        catalog_number = catalog_number_for_identity(identity, table=table, major_revision=major)
+        catalog_number = catalog_number_for_identity(identity, table=table, major_revision=major,
+                                                     minor_revision=minor)
         if identity not in table and (*identity, major) not in table:
             from acd.l5x.profile_catalog import profile_catalog_number
             catalog_number = profile_catalog_number(profile, identity, major, minor) or catalog_number
@@ -3588,6 +3589,10 @@ class ControllerBuilder(L5xElementBuilder):
                                                                'Ports/Port/@SafetyNetwork']))
                     continue
                 name = '?' if db_name.startswith('$') and db_name.endswith('$') else db_name
+                if getattr(parsed, '_terminal_module_size', len(metadata)) > len(metadata):
+                    module_issues.append(dict(code='module-descriptor-tail', owner=db_name,
+                                              object_id=mod_oid,
+                                              reason='Final module descriptor word is outside the bounded Rx record'))
                 sources.append((name, mod_oid, parsed, metadata))
 
             from acd.l5x.module_profile import profile_records
