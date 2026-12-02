@@ -15,6 +15,8 @@ from acd.l5x.safety_networks import decode as decode_safety_networks, port_attri
 from acd.l5x.module_descriptor import ModuleDescriptorError, read_module_descriptor
 from loguru import logger as log
 
+from loguru import logger as log
+
 from acd.l5x.catalog_numbers import CATALOG_NUMBERS, catalog_number_for_identity
 from acd.l5x.port_structures import PORT_STRUCTURES
 from acd.record.rx import LegacyRxGeneric, RxGeneric
@@ -3033,6 +3035,36 @@ def _program_schedule_id(record: bytes) -> int:
     return parsed.comment_id
 
 
+def _task_settings_attribute(record: bytes) -> Union[bytes, None]:
+    """Value of attribute 0x01 of a current-layout task record, or None.
+
+    Attributes follow the 82-byte header as (u32 id, u32 length, value). The
+    record can lack the last four bytes of its final attribute (they lie past
+    the stored length); the task settings sit well before them, so a final
+    value up to four bytes short is returned as far as it goes.
+    """
+    if len(record) < 82:
+        return None
+    stored_length, count = struct.unpack_from("<II", record, 74)
+    if stored_length not in (len(record) - 74, len(record) - 78):
+        return None
+    settings = None
+    pos = 82
+    for index in range(count):
+        if pos + 8 > len(record):
+            return None
+        attribute_id, length = struct.unpack_from("<II", record, pos)
+        end = pos + 8 + length
+        if end > len(record) and (index != count - 1 or end - len(record) > 4):
+            return None
+        if attribute_id == 0x01:
+            if settings is not None:
+                raise ValueError("Duplicate task settings attributes")
+            settings = bytes(record[pos + 8 : end])
+        pos = end
+    return settings
+
+
 @dataclass
 class TaskBuilder(L5xElementBuilder):
     def build(self, comment_id_to_program: Dict[int, str]) -> Task:
@@ -3042,16 +3074,21 @@ class TaskBuilder(L5xElementBuilder):
         row = self._cur.fetchone()
         name, record = row[0], row[1]
 
-        # All task config fields live within ext[0x01], accessed via absolute BLOB offsets.
-        # These offsets were reverse-engineered from CIPDemo_RevEng.ACD.
-        if len(record) > 0x112E:
-            task_data = record
-            rate_offset = 0x106C
-            type_offset = 0x10F6
-            priority_offset = 0x10F8
-            watchdog_offset = 0x110A
-            disable_update = record[0x112E]
-            program_offset = 0x5A
+        # All task config fields live within ext[0x01]; offsets below are
+        # relative to that attribute's value (reverse-engineered from
+        # CIPDemo_RevEng.ACD, where it starts at record offset 0x5A). Other
+        # attributes may precede it, so it is located by id, not position.
+        task_attribute = _task_settings_attribute(record) if len(record) > 0x112E else None
+        if task_attribute is not None and len(task_attribute) > 0x10D4:
+            task_data = task_attribute
+            rate_offset = 0x1012
+            type_offset = 0x109C
+            priority_offset = 0x109E
+            watchdog_offset = 0x10B0
+            disable_update = task_attribute[0x10D4]
+            program_offset = 0
+        elif len(record) > 0x112E:
+            raise ValueError("Task settings lack a bounded descriptor")
         else:
             parsed = RxGeneric.from_bytes(record)
             attributes = {
@@ -3073,23 +3110,47 @@ class TaskBuilder(L5xElementBuilder):
         priority = struct.unpack_from("<H", task_data, priority_offset)[0]
         watchdog_us = struct.unpack_from("<I", task_data, watchdog_offset)[0]
 
-        task_type = _TASK_TYPE_MAP.get(type_val, "PERIODIC")
+        task_type = _TASK_TYPE_MAP.get(type_val)
+        if task_type is None:
+            raise ValueError(f"Unknown recorded task type {type_val}")
         rate_str = str(rate_us // 1000) if task_type != "CONTINUOUS" else None
 
-        # Scheduled programs: ext[0x01] value starts at BLOB offset 0x5A.
+        # Scheduled programs: at the start of the ext[0x01] value.
         # Format: u16 count followed by N u32 comment_ids.
         prog_count = struct.unpack_from("<H", task_data, program_offset)[0]
         max_program_count = (rate_offset - program_offset - 2) // 4
-        if prog_count > max_program_count:
-            raise ValueError("Task record contains too many scheduled programs")
+        schedule_problems = []
         scheduled_programs = []
-        for i in range(prog_count):
-            cid = struct.unpack_from(
-                "<I", task_data, program_offset + 2 + i * 4
-            )[0]
-            prog_name = comment_id_to_program.get(cid)
-            if prog_name:
-                scheduled_programs.append(ScheduledProgram(prog_name, prog_name))
+        if prog_count > max_program_count:
+            # These are fixed offsets reverse-engineered from one reference
+            # file (CIPDemo_RevEng.ACD); observed on real, more recent
+            # project files where every field read at these offsets --
+            # rate/type/priority/watchdog included, not just the count -- is
+            # garbage (all zero, in one case), meaning the whole task record
+            # layout has shifted for that Studio/firmware version rather
+            # than just this one field being corrupt. Recovering the real
+            # offsets for that layout is unreverse-engineered work on the
+            # scale of the rest of this file, not a quick fix, so degrade
+            # gracefully: keep the task (with whatever the fixed offsets
+            # happened to read) but drop the unreadable schedule list
+            # instead of failing the entire project's export over it.
+            schedule_problems.append("Scheduled-program count exceeds its settings region")
+            log.warning(
+                f"Task '{name}': scheduled-program count at the expected "
+                f"offset is implausible ({prog_count} > max {max_program_count}) "
+                "-- this task record's layout doesn't match the known format; "
+                "exporting it with an empty scheduled-program list"
+            )
+        else:
+            for i in range(prog_count):
+                cid = struct.unpack_from(
+                    "<I", task_data, program_offset + 2 + i * 4
+                )[0]
+                prog_name = comment_id_to_program.get(cid)
+                if prog_name:
+                    scheduled_programs.append(ScheduledProgram(prog_name, prog_name))
+                else:
+                    schedule_problems.append(f"Unresolved scheduled program identity {cid}")
 
         event_info = None
         if task_type == "EVENT":
@@ -3111,6 +3172,7 @@ class TaskBuilder(L5xElementBuilder):
         parsed = RxGeneric.from_bytes(record)
         metadata = next((bytes(a.value) for a in parsed.extended_records if a.attribute_id == 1), b'')
         task.cls = source_class(getattr(parsed, 'record_format_version', None), metadata, 'task')
+        task._schedule_problems = schedule_problems
         return task
 
 
@@ -3328,6 +3390,7 @@ class ControllerBuilder(L5xElementBuilder):
             + " AND comp_name='RxTaskCollection'"
         )
         task_coll_results = self._cur.fetchall()
+        task_issues = []
         tasks: List[Task] = []
         if task_coll_results:
             _task_collection_object_id = task_coll_results[0][1]
@@ -3337,7 +3400,14 @@ class ControllerBuilder(L5xElementBuilder):
                 + " AND record_type=256"
             )
             for task_result in self._cur.fetchall():
-                tasks.append(TaskBuilder(self._cur, task_result[1]).build(comment_id_to_program))
+                try:
+                    task = TaskBuilder(self._cur, task_result[1]).build(comment_id_to_program)
+                except (ValueError, EOFError, struct.error) as exc:
+                    task_issues.append(dict(code='task-settings', owner=task_result[0], object_id=task_result[1], reason=str(exc)))
+                    continue
+                tasks.append(task)
+                task_issues.extend(dict(code='task-schedule', owner=task.name, object_id=task_result[1], reason=reason)
+                                   for reason in task._schedule_problems)
 
         # Get the AOI Collection and get the AOIs
         results = _get_aoi_records(self._cur, self._object_id)
@@ -3492,6 +3562,7 @@ class ControllerBuilder(L5xElementBuilder):
                 controller.modules = order_modules(modules)
             except ValueError as exc:
                 module_issues.append(dict(code='module-order', owner=controller_name, reason=str(exc)))
+        controller._task_issues = task_issues
         controller._module_issues = module_issues
         from acd.l5x.controller_fields import change_mask
         fields = [bytes(a.value) for a in r.extended_records if a.attribute_id == 1]
