@@ -118,3 +118,11 @@ def test_decorated_real_round_trip_and_spelling(value, expected):
     text = tag.find('.//DataValue').get('Value')
     assert text == expected
     assert struct.pack('<f', float(text)) == raw
+
+def test_verified_real_array_nonfinite_encodings_are_distinct_in_both_formats():
+    raw = struct.pack('<II', 0x7fc00001, 0x7f800000)
+    root = ET.fromstring('<Tag>' + numeric_xml('REAL', '2', raw) + '</Tag>')
+    assert root.findtext("Data[@Format='L5K']") == '[1.#QNAN000e+000,1.#INF0000e+000]'
+    assert [e.get('Value') for e in root.findall('.//Element')] == ['1.#QNAN', '1.$']
+    with pytest.raises(ValueError, match='Unsupported nonfinite'):
+        numeric_xml('REAL', '1', struct.pack('<I', 0x7fa00001))
