@@ -42,7 +42,14 @@ def resolve(cur, names):
             if parsed.cip_type == 0x6b and parsed.main_record.cip_data_type == 0x1069:
                 tags[oid] = (controller, _links(parsed, 0x66))
         elif parsed.cip_type == 0x69 and name:
-            back = _links(parsed, 0x140) if parsed.record_format_version == 166 else []
+            revision = parsed.record_format_version
+            expected = {169: 950, 174: 1504}.get(revision)
+            sizes = [len(value) for value in _links(parsed, 1)]
+            back = _links(parsed, 0x140) if revision == 166 or sizes == [expected] else []
+            if back and len(parsed.extended_records) < parsed.count_record:
+                tail = 82 + sum(8 + a.len_value for a in parsed.extended_records)
+                if raw[tail:tail + 4] == struct.pack('<I', 0x140):
+                    back = [*back, b'']
             modules[oid] = (controller, name, back)
             if back and _one_oid(back) is not None:
                 reverse[controller, _one_oid(back)].append(oid)
