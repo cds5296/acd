@@ -54,7 +54,7 @@ def test_chart_note_ids_follow_emitted_chart_nodes(monkeypatch):
     from acd.l5x import sfc_graph
 
     step = dict(kind="Step", object_id=11, label=1, x=0, y=0,
-                operand="Start", desc_x=0, desc_y=0)
+                operand="Start", desc_x=0, desc_y=0, mode=0x12, hide=0)
     box = dict(object_id=15, label=0, x=8, y=4, text="Note")
     sheet = dict(nodes=[step], links=[], boxes=[box],
                  attachments=[dict(source=15, destination=11)], text_issue=None)
@@ -65,3 +65,26 @@ def test_chart_note_ids_follow_emitted_chart_nodes(monkeypatch):
     assert issue is None
     assert chart.find("TextBox").get("ID") == "1"
     assert chart.find("Attachment").attrib == {"FromID": "1", "ToID": "0"}
+
+
+@pytest.mark.parametrize("positions,chart_notes,expected", [
+    ([(2, 8), (7, 1), (7, 6)], True, [11, 12, 13]),
+    ([(2, 8), (7, 1), (7, 6)], False, [13, 12, 11]),
+    ([(7, 1), (2, 8), (7, 6)], True, [13, 12, 11]),
+    ([(2, 8), (2, 8), (7, 6)], True, [13, 12, 11]),
+])
+def test_note_numbering_keeps_attachments_with_their_source(positions, chart_notes, expected):
+    from xml.etree import ElementTree as ET
+    from acd.l5x.graphic_export import append_notes
+
+    boxes = [dict(object_id=11+i, label=3-i, x=x, y=y, text=str(i))
+             for i, (x, y) in enumerate(positions)]
+    links = [dict(source=b["object_id"], destination=b["object_id"]+10) for b in boxes]
+    ids = {21: 0, 22: 1, 23: 2}
+    content = []
+    append_notes(content, ids, 3, boxes, links, chart_notes=chart_notes)
+    nodes = [ET.fromstring(part) for part in content]
+    assert [ids[oid] for oid in expected] == [3, 4, 5]
+    assert [node.findtext("Text").strip() for node in nodes[:3]] == [str(oid-11) for oid in expected]
+    assert [node.attrib for node in nodes[3:]] == [
+        {"FromID": str(i), "ToID": str(oid-11)} for i, oid in enumerate(expected, 3)]

@@ -127,7 +127,7 @@ def visible_pins(instruction, raw, end):
 def children(cur, parent):
     result = []
     ids = set()
-    for oid, raw in cur.execute('SELECT object_id,record FROM nameless WHERE parent_id=?', (parent,)):
+    for oid, raw in cur.execute('SELECT object_id,record FROM nameless WHERE parent_id=? ORDER BY rowid', (parent,)):
         if len(raw) < 24 or struct.unpack_from('<III', raw, 4)[1:] != (parent, oid):
             raise ValueError('Invalid graphical record identity')
         if int.from_bytes(raw[:4], 'little') != len(raw)-4 or oid in ids:

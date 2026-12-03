@@ -29,9 +29,16 @@ def ordered(items):
     return sorted(items, key=lambda item: item["label"])
 
 
-def append_notes(content, ids, next_id, boxes, attachments, *, unsigned_y=False):
+def append_notes(content, ids, next_id, boxes, attachments, *, unsigned_y=False, chart_notes=False):
     unavailable = set()
-    for box in ordered(boxes):
+    numbered = ordered(boxes)
+    if chart_notes:
+        # The chart writer preserves collection order when it agrees with the
+        # coordinate order. Tied or uncorroborated positions keep label order.
+        positions = [(box["x"], box["y"]) for box in boxes]
+        if len(set(positions)) == len(positions) and positions == sorted(positions):
+            numbered = boxes
+    for box in numbered:
         if box["object_id"] in ids:
             raise ValueError("Duplicate graphical object ID")
         ids[box["object_id"]] = next_id
