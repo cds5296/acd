@@ -160,7 +160,41 @@ def source_value(cur, oid, *, tag=None):
     return values[0]
 
 
-def materialize(controller, cur):
+def padded_scalar(body, stored, kind):
+    """Use a signed scalar's typed count in explicit counted mode only."""
+    from acd.record.attribute_bounds import complete_attributes
+    if len(body) < 230 or not body[148:].startswith(stored):
+        return None
+    revision, cip = struct.unpack_from('<HH', stored, 8)
+    desc = {36: 286, 38: 288}.get(revision)
+    code = {'SINT': 0xc2, 'INT': 0xc3, 'DINT': 0xc4, 'LINT': 0xc5}[kind]
+    if not desc or cip not in (0x68, 0x6a):
+        return None
+    declared, = struct.unpack_from('<I', body)
+    if len(stored) != declared - 148:
+        return None
+    end = declared + 4
+    if end >= len(body) or any(b != 0xff for b in body[end:]):
+        return None
+    try:
+        result = complete_attributes(body[148:end])
+    except ValueError:
+        return None
+    size = struct.calcsize('<' + FORMATS[kind])
+    if result is None or result[0] != end - 148:
+        return None
+    attrs = result[1]
+    if ([(a,len(v)) for a,v in attrs] != [(1,desc), (100,16), (101,2), (102,size)]
+            or attrs[1][1] != bytes(16) or attrs[2][1] != struct.pack('<H', code)):
+        return None
+    return attrs[3][1]
+
+
+def materialize(controller, cur, *, comps_path=None):
+    from acd.record.attribute_bounds import counted_layout_enabled
+    from collections import defaultdict
+    claims = defaultdict(list)
+    can_recover = comps_path is not None and counted_layout_enabled()
     owners = [controller] + list(controller.programs)
     for owner in owners:
         for tag in owner.tags:
@@ -177,6 +211,23 @@ def materialize(controller, cur):
             except (ValueError, EOFError, struct.error) as exc:
                 tag._source_value_xml = ''
                 tag._value_problem = str(exc)
+                if (can_recover and tag.tag_type == 'Base' and not tag.dimensions
+                        and kind in ('SINT', 'INT', 'DINT', 'LINT')):
+                    rows = cur.execute(
+                        "SELECT s.record FROM comps s JOIN comps t ON t.object_id=? "
+                        "JOIN comps dc ON dc.object_id=s.parent_id JOIN comps tc ON tc.object_id=t.parent_id "
+                        "WHERE s.object_id=? AND dc.comp_name='RxDataCollection' AND tc.comp_name='RxTagCollection' "
+                        "AND dc.parent_id=tc.parent_id AND t.record_type!=512 AND s.record_type!=512",
+                        (tag._source_oid, tag._data_table_instance)).fetchall()
+                    if len(rows) == 1:
+                        stored = rows[0][0]
+                        if len(stored) >= 82 and struct.unpack_from('<I',stored,70)[0] == tag._source_oid:
+                            claims[tag._data_table_instance].append((tag, tag._source_oid, stored, kind))
                 if not tag._l5x_exclude:
                     logger.warning("Omitting numeric data for {} / {} (instance {}): {}",
                                    owner.name, tag.name, tag._data_table_instance, exc)
+    if claims:
+        from acd.l5x.aoi_template_extent import recover
+        for tag, _, value in recover(comps_path, claims, read_value=padded_scalar):
+            tag._source_value_xml = numeric_xml(tag.data_type.upper(), None, value, display_radix=tag.radix)
+            tag._value_problem = None
