@@ -38,7 +38,7 @@ def templates(cursor, root, layouts, comps_path):
                 continue
             _, type_name, type_bytes, _ = types[0]
             typ = RxGeneric.from_bytes(type_bytes)
-            data_revision = {150: 36, 174: 38}.get(typ.record_format_version)
+            data_revision = {150: 36, 171: 36, 174: 38, 177: 38}.get(typ.record_format_version)
             if typ.cip_type != 0x6c or data_revision is None:
                 continue
             if name != f'__DEFVAL_{typ.comment_id:08X}':
