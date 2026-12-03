@@ -12,7 +12,9 @@ def naming_fields(raw):
         if end is None:
             raise ValueError('Unterminated SFC naming field')
         value = slot[:end].decode('utf-16-le')
-        if not value or _XML_ILLEGAL_RE.search(value):
+        if not value:
+            continue
+        if _XML_ILLEGAL_RE.search(value):
             raise ValueError('Invalid SFC naming field')
         names[key] = value
     return names
