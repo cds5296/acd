@@ -30,7 +30,7 @@ def value_in_frame(body, stored, size):
     return values[0] if len(values) == 1 else None
 
 
-def recover(path, claims):
+def recover(path, claims, *, read_value=value_in_frame):
     records = defaultdict(list)
     for record in DbExtract(str(path)).read().records.record:
         if record.identifier not in (0xfafa, 0xfdfd):
@@ -43,7 +43,7 @@ def recover(path, claims):
         owners = claims.get(oid, ())
         if len(owners) == 1:
             _, _, stored, size = owners[0]
-            candidate = value_in_frame(body, stored, size) if not legacy_id and record.identifier == 0xfafa else None
+            candidate = read_value(body, stored, size) if not legacy_id and record.identifier == 0xfafa else None
             records[oid].append(candidate)
     for oid, candidates in records.items():
         if len(candidates) == 1 and candidates[0] is not None:
