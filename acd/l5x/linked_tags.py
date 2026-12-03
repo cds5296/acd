@@ -26,7 +26,9 @@ def apply_descriptor(tag, routes, producer_ref):
             raise ValueError('Unverified consumed-tag unicast setting')
         interval = TagBuilder._format_rpi(struct.unpack_from('<I', data, 2)[0])
         instance = struct.unpack_from('<H', data, 6)[0]
-        tag.consume_info = ConsumeInfo(tag.name, module_name, remote, str(instance), interval, state)
+        from acd.l5x.connection_fields import measured_network_delay
+        tag.consume_info = ConsumeInfo(tag.name, module_name, remote, str(instance), interval, state,
+                                      measured_network_delay(data))
         tag.tag_type = 'Consumed'
         return 'Consumer descriptor coverage is limited to producer, symbol, instance, RPI and unicast'
     if kind not in (10, 31) or producer_ref != 0xffffffff:
