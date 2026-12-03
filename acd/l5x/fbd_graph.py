@@ -130,7 +130,8 @@ def sheet_geometry(cur, oid, sheet, routine=None):
     if routine is not None:
         from acd.l5x.fbd_text import sheet_text
         try:
-            result['text_boxes'], result['attachments'] = sheet_text(cur, routine, oid, nodes)
+            result['note_issues'] = []
+            result['text_boxes'], result['attachments'] = sheet_text(cur, routine, oid, nodes, issues=result['note_issues'])
         except ValueError as exc:
             result['text_error'] = str(exc)
     return result
