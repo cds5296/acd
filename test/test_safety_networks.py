@@ -7,12 +7,13 @@ import pytest
 from acd.l5x.safety_networks import decode, port_attributes
 
 
-def test_network_identifiers_and_ports_remain_separate():
-    data = bytearray(946)
+@pytest.mark.parametrize('revision,size', [(166, 946), (169, 950), (174, 1504)])
+def test_network_identifiers_and_ports_remain_separate(revision, size):
+    data = bytearray(size)
     data[0x131:0x137] = (0x123456789abc).to_bytes(6, 'little')
     struct.pack_into('<HH', data, 0x36e, 1, 2)
     data[0x372:0x378] = (0xfedcba987654).to_bytes(6, 'little')
-    module, ports = decode(166, data)
+    module, ports = decode(revision, data)
     assert module == '16#0000_1234_5678_9abc'
     assert ports == {2:'16#0000_fedc_ba98_7654'}
     assert 'SafetyNetwork="16#0000_fedc_ba98_7654"' in port_attributes('<Ports><Port Id="2"/></Ports>', ports)
