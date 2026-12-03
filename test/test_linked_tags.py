@@ -4,8 +4,9 @@ import pytest
 from acd.l5x.linked_tags import apply_descriptor
 
 
-def test_consumer_requires_reciprocal_identity_and_preserves_remote_symbol():
-    data = bytearray(793)
+@pytest.mark.parametrize('size', [793, 797])
+def test_consumer_requires_reciprocal_identity_and_preserves_remote_symbol(size):
+    data = bytearray(size)
     struct.pack_into('<HI', data, 0, 9, 12345)
     struct.pack_into('<H', data, 34, 6)
     data[36:42] = b'Remote'

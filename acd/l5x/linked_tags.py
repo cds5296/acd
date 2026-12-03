@@ -8,7 +8,7 @@ def apply_descriptor(tag, routes, producer_ref):
     if len(routes) != 1:
         raise ValueError('Missing or ambiguous linked-tag connection descriptor')
     module_oid, module_name, data = routes[0]
-    if len(data) != 793:
+    if len(data) not in (793, 797):
         raise ValueError('Unsupported linked connection metadata size')
     kind = struct.unpack_from('<H', data)[0]
     if kind in (9, 30):
@@ -31,7 +31,7 @@ def apply_descriptor(tag, routes, producer_ref):
                                       measured_network_delay(data))
         tag.tag_type = 'Consumed'
         return 'Consumer descriptor coverage is limited to producer, symbol, instance, RPI and unicast'
-    if kind not in (10, 31) or producer_ref != 0xffffffff:
+    if kind not in (10, 31) or producer_ref not in (None, 0xffffffff):
         raise ValueError('Invalid produced-tag descriptor identity')
     rp = [None] * 3
     if kind == 10:

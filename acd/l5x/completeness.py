@@ -48,10 +48,21 @@ def source_issues(cursor, controller):
             has_link = len(attrs.get(0x6b, b'')) == 4
             if not has_link and getattr(parsed, 'record_format_version', None) == 63 and terminal_reference(row[0], parsed, parsed.extended_records) == 0x6b:
                 has_link = True
-            if has_link and len(attrs.get(0x66, b'')) == 4:
+            # A local producer can omit the remote-module reference. In this
+            # two-field form require its explicit link and unique connection
+            # descriptor on the controller's root module.
+            local_producer = (
+                has_link and getattr(parsed, 'record_format_version', None) == 63 and parsed.count_record == 2
+                and set(attrs) in ({1}, {1, 0x6b}) and len(attrs[1]) == 590
+                and len(routes.get(oid, [])) == 1
+                and any(module._record_oid == routes[oid][0][0] and module.parent_module == module.name
+                        for module in controller.modules)
+            )
+            if has_link and (len(attrs.get(0x66, b'')) == 4 or local_producer):
                 from acd.l5x.linked_tags import apply_descriptor
                 try:
-                    reason = apply_descriptor(tag, routes.get(oid, []), int.from_bytes(attrs[0x66], 'little'))
+                    remote = None if local_producer else int.from_bytes(attrs[0x66], 'little')
+                    reason = apply_descriptor(tag, routes.get(oid, []), remote)
                 except (ValueError, struct.error) as exc:
                     reason = str(exc)
                 issues.append(dict(code='linked-tag-configuration', object_id=oid,
