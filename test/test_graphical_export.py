@@ -71,6 +71,8 @@ def test_sfc_transition_and_direction_match_native(tmp_path, layout):
     for node, reference in zip(actual, expected):
         fields = ("FromID", "ToID") if node.tag == "DirectedLink" else (
             "ID", "X", "Y", "Operand", "DescX", "DescY")
+        if node.tag == 'Step':
+            fields += ('InitialStep', 'HideDesc')
         assert node.attrib == {k: reference.attrib[k] for k in fields}
     lines = [(n.attrib, n.text) for n in actual.findall("Transition/Condition/STContent/Line")]
     assert lines == [(n.attrib, n.text) for n in expected.findall("Transition/Condition/STContent/Line")]
