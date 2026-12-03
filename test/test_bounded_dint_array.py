@@ -11,7 +11,7 @@ from acd.zip.write_acd import build_acd_bytes
 from test_fixed_array_alias import declaration, frame
 
 
-def array_project(directory, last, missing, trailer):
+def array_project(directory, last, missing, trailer, *, scalar=False, owner=True, radix=0):
     source = Path(__file__).resolve().parents[1] / 'resources/ACDTestsWithAOI.ACD'
     export = ExportL5x(source, str(directory / 'database'))
     try:
@@ -26,19 +26,25 @@ def array_project(directory, last, missing, trailer):
         export._db.close()
     tag, instance = 0xc0de0011, 0xc0de0012
     tags, storage = collections['RxTagCollection'], collections['RxDataCollection']
-    decl = declaration(tag, tags, 'SampleArray', [(2, b'')], dimension=3,
-                       cip_type=0x20c4, reference=instance, displacement=0)
+    decl = declaration(tag, tags, 'SampleArray', [(2, b'')], dimension=0 if scalar else 3,
+                       cip_type=0xc4 if scalar else 0x20c4, reference=instance, displacement=0)
     struct.pack_into('<I', decl, 42, dint)
+    struct.pack_into('<H', decl, 46, radix)
     data = bytearray(82)
     struct.pack_into('<I', data, 0, storage)
     struct.pack_into('<HH', data, 8, 36, 0x6a)
-    struct.pack_into('<I', data, 70, tag)
-    for key, payload in [(1, bytes(286)), (0x64, struct.pack('<4I', 3, 0, 0, 1)),
-                         (0x65, struct.pack('<H', 0x20c4)), (0x66, struct.pack('<3i', -11, 77, last))]:
+    struct.pack_into('<I', data, 70, tag if owner else tag + 1)
+    shape = bytes(16) if scalar else struct.pack('<4I', 3, 0, 0, 1)
+    word = struct.pack('<i', last) if scalar else struct.pack('<3i', -11, 77, last)
+    for key, payload in [(1, bytes(286)), (0x64, shape),
+                         (0x65, struct.pack('<H', 0xc4 if scalar else 0x20c4)), (0x66, word)]:
         data.extend(struct.pack('<II', key, len(payload)) + payload)
+    if radix:
+        # Keep the value fully inside both bounded input profiles.
+        data.extend(struct.pack('<II4x', 0x200, 4))
     if missing:
         del data[-missing:]
-    struct.pack_into('<II', data, 74, len(data) - 74, 4)
+    struct.pack_into('<II', data, 74, len(data) - 74, 5 if radix else 4)
     compressed = files['Comps.Dat'].startswith(b'\x1f\x8b')
     raw = gzip.decompress(files['Comps.Dat']) if compressed else files['Comps.Dat']
     dat = bytearray(raw[:struct.unpack_from('<I', raw, 8)[0] + 1])

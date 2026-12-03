@@ -52,7 +52,24 @@ def real_l5k(value):
     return f'{mantissa}e{int(exponent):+04d}'
 
 
-def numeric_xml(kind, dimension_text, raw):
+def integer_display(kind, radix, raw):
+    if kind not in ('INT', 'DINT'):
+        return None
+    number = int.from_bytes(raw, 'little')
+    bits = len(raw) * 8
+    if radix == 'Binary':
+        digits, prefix, group = f'{number:0{bits}b}', '2#', 4
+    elif radix == 'Hex':
+        digits, prefix, group = f'{number:0{bits // 4}x}', '16#', 4
+    elif radix == 'Octal' and kind == 'DINT' and number == 0:
+        # Only the explicit zero spelling is verified for this radix.
+        return '8#00_000_000_000'
+    else:
+        return None
+    return prefix + '_'.join(digits[i:i + group] for i in range(0, len(digits), group))
+
+
+def numeric_xml(kind, dimension_text, raw, *, display_radix=None):
     shape = dimensions(dimension_text)
     if kind == 'BOOL' and shape:
         raise ValueError('Packed BOOL arrays require a separate storage decoder')
@@ -87,6 +104,9 @@ def numeric_xml(kind, dimension_text, raw):
     l5k = '[' + ','.join(literals) + ']' if shape else literals[0]
     radix = 'Float' if kind in ('REAL', 'LREAL') else 'Decimal'
     if not shape:
+        display = integer_display(kind, display_radix, raw)
+        if display is not None:
+            values[0], radix = display, display_radix
         decorated = f'<DataValue DataType="{kind}" Radix="{radix}" Value="{values[0]}"/>'
     else:
         indices = itertools.product(*(range(n) for n in shape))
@@ -149,7 +169,7 @@ def materialize(controller, cur):
                 continue
             try:
                 tag._source_value_xml = numeric_xml(kind, tag.dimensions,
-                    source_value(cur, tag._data_table_instance, tag=tag))
+                    source_value(cur, tag._data_table_instance, tag=tag), display_radix=getattr(tag, 'radix', None))
                 if tag.dimensions:
                     # Tag extents are space-separated; the Decorated Array uses commas.
                     tag.dimensions = ' '.join(map(str, dimensions(tag.dimensions)))
