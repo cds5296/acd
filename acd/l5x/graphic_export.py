@@ -50,6 +50,17 @@ def append_notes(content, ids, next_id, boxes, attachments):
     return next_id
 
 
+def numbering_order(nodes, kind):
+    group = ordered([node for node in nodes if node["kind"] == kind])
+    for node in group:
+        if "operand_error" in node:
+            raise ValueError(node["operand_error"])
+    if kind in ("IRef", "Block") and all(node["operand"].isascii() for node in group):
+        # Stable sorting preserves the source label for equal operands.
+        group.sort(key=lambda node: (node.get("instruction", ""), node["operand"]))
+    return group
+
+
 def fbd_xml(cursor, routine_id, paper, issues):
     sheets = []
     next_id = 0
@@ -59,16 +70,22 @@ def fbd_xml(cursor, routine_id, paper, issues):
         issues.extend(sheet.get("note_issues", ()))
         ids = {}
         content = []
-        for kind in ("IRef", "ORef", "Block"):
-            for node in ordered([n for n in sheet["nodes"] if n["kind"] == kind]):
-                if "operand_error" in node:
-                    raise ValueError(node["operand_error"])
+        for kind in ("IRef", "ORef", "Block", "Function", "AddOnInstruction"):
+            for node in numbering_order(sheet["nodes"], kind):
                 ids[node["object_id"]] = next_id
-                attrs = {"Type": node["instruction"]} if kind == "Block" else {}
-                attrs.update(ID=next_id, X=node["x"], Y=node["y"], Operand=node["operand"])
-                if kind == "Block":
+                attrs = {"Type": node["instruction"]} if kind in ("Block", "Function") else {}
+                if kind == "AddOnInstruction":
+                    attrs["Name"] = node["definition"]
+                attrs.update(ID=next_id, X=node["x"], Y=node["y"])
+                if kind != "Function":
+                    attrs["Operand"] = node["operand"]
+                if kind in ("Block", "AddOnInstruction"):
                     attrs["VisiblePins"] = " ".join(node["visible_pins"])
-                content.append(element(kind, attrs))
+                if 'autotune' in node:
+                    attrs['AutotuneTag'] = node['autotune']
+                body = ([element('Array', dict(Name='StorageArray', Operand=node['storage_array']))]
+                        if 'storage_array' in node else None)
+                content.append(element(kind, attrs, body))
                 next_id += 1
 
         wires = sorted(sheet["wires"], key=lambda w: (
