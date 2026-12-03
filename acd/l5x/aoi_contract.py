@@ -33,6 +33,15 @@ def execution_word(attributes, key):
     return 'true' if struct.unpack('<I', raw)[0] else 'false'
 
 
+def prescan_setting(attributes, absent_prescan):
+    word = execution_word(attributes, 0x194)
+    if word == 'true':
+        return None if absent_prescan == 'false' else word
+    # A zero word also occurs on enabled definitions with a Prescan routine.
+    # Only a verified collection without that routine establishes false.
+    return absent_prescan
+
+
 def declaration_metadata(record):
     if record.cip_type != 0x338 or record.record_format_version != 63:
         raise ValueError('Unsupported AOI declaration revision or class')
@@ -42,9 +51,9 @@ def declaration_metadata(record):
     return fields[0]
 
 
-def absent_scan_modes(cursor, owner, definition):
+def absent_scan_modes(cursor, owner, definition, modes=('postscan', 'enableinfalse')):
     """Undefined optional routines cannot have their Execute checkbox selected."""
-    unknown = (None, None)
+    unknown = (None,) * len(modes)
     if (getattr(definition, 'cip_type', None), getattr(definition, 'record_format_version', None)) != (0x338, 21):
         return unknown
     groups = cursor.execute(
@@ -64,4 +73,4 @@ def absent_scan_modes(cursor, owner, definition):
         names.add(key)
     if 'logic' not in names:
         return unknown
-    return tuple(None if name in names else 'false' for name in ('postscan', 'enableinfalse'))
+    return tuple(None if name in names else 'false' for name in modes)

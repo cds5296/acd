@@ -97,7 +97,7 @@ def assess(project):
         issues.extend(getattr(aoi, '_unreadable_routines', []))
         issues.extend(getattr(aoi, '_declaration_issues', []))
         pending = [] if getattr(aoi, 'cls', None) is not None else ['class']
-        for attr in ('execute_postscan', 'execute_enable_in_false'):
+        for attr in ('execute_prescan', 'execute_postscan', 'execute_enable_in_false'):
             if getattr(aoi, attr, None) is None:
                 pending.append(attr)
         if pending:

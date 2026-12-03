@@ -60,6 +60,8 @@ def test_absent_mode_only_on_an_unambiguous_owned_routine_collection(names, expe
     db.executemany('INSERT INTO comps VALUES(?,2,?,256,?)', [(i,n,raw) for i,n in enumerate(names,3)])
     definition = SimpleNamespace(cip_type=0x338, record_format_version=21)
     assert absent_scan_modes(db.cursor(), 1, definition) == expected
+    if names == ['Logic']:
+        assert absent_scan_modes(db.cursor(), 1, definition, ('prescan',)) == ('false',)
     db.execute("INSERT INTO comps VALUES(12,1,'RxRoutineCollection',256,NULL)")
     assert absent_scan_modes(db.cursor(), 1, definition) == (None, None)
     db.close()

@@ -14,7 +14,7 @@ def test_execution_class_requires_both_context_and_a_verified_typed_default_reco
 def test_completeness_reports_only_the_remaining_settings():
     from acd.l5x.completeness import assess
 
-    aoi = SimpleNamespace(name='Control', cls='Standard', execute_postscan='false',
+    aoi = SimpleNamespace(name='Control', cls='Standard', execute_prescan='false', execute_postscan='false',
                           execute_enable_in_false='false', routines=[])
     controller = SimpleNamespace(name='Controller', tags=[], modules=[], programs=[], aois=[aoi])
     project = SimpleNamespace(controller=controller)
@@ -25,3 +25,6 @@ def test_completeness_reports_only_the_remaining_settings():
     aoi.cls = None
     assert [issue['reason'] for issue in assess(project) if issue['code'] == 'aoi-configuration'] == [
         'Unverified AOI settings: class, execute_postscan']
+    aoi.execute_prescan = None
+    assert [issue['reason'] for issue in assess(project) if issue['code'] == 'aoi-configuration'] == [
+        'Unverified AOI settings: class, execute_prescan, execute_postscan']
