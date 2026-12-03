@@ -281,10 +281,10 @@ class ExportL5x:
             self._controller._visibility_issues = compare_program_index(
                 self._controller, Path(self._temp_dir) / 'TagInfo.XML')
             materialize(self._controller, self._cur)
-            materialize_annotations(self._controller, self._cur, self._member_property_rows)
             from acd.l5x.values import attach_values, load_layouts
             self._layout_problems = []
             layouts = load_layouts(Path(self._temp_dir) / 'TagInfo.XML', self._layout_problems)
+            materialize_annotations(self._controller, self._cur, self._member_property_rows, layouts=layouts)
             attach_values(self._controller, self._cur, layouts, self._layout_problems,
                           comps_path=Path(self._temp_dir) / "Comps.Dat")
             from acd.l5x.safety_map import materialize as materialize_map
