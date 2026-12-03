@@ -26,6 +26,18 @@ def descriptor(raw):
     return meta, fields, terminal_reference(raw, record, record.extended_records)
 
 
+def measured_network_delay(meta):
+    """Observed safety transport interval, in 128-microsecond ticks."""
+    if len(meta) not in (793, 797) or int.from_bytes(meta[:2], 'little') not in (28, 29, 30):
+        return None
+    ticks = int.from_bytes(meta[314:316], 'little')
+    # The captures do not distinguish the wider encoding when the high byte is set.
+    if ticks > 255:
+        return None
+    milliseconds, fraction = divmod(ticks * 128, 1000)
+    return f'{milliseconds}.{fraction:03d}' if fraction else str(milliseconds)
+
+
 def connection_fields(name, meta):
     kind = int.from_bytes(meta[:2], 'little')
     if kind in TAG_LINK_TYPES:
@@ -36,6 +48,9 @@ def connection_fields(name, meta):
     if unicast not in (0, 1, 2):
         raise ValueError('Unsupported unicast setting')
     attrs = dict(Name=name, Type=CONNECTION_TYPES[kind], RPI=str(struct.unpack_from('<I', meta, 2)[0]))
+    delay = measured_network_delay(meta)
+    if delay is not None:
+        attrs['MaxObservedNetworkDelay'] = delay
     if unicast:
         attrs['Unicast'] = 'true' if unicast == 2 else 'false'
     return attrs

@@ -596,6 +596,7 @@ class ConsumeInfo(L5xElement):
     remote_instance: str
     rpi: str
     unicast: str
+    max_observed_network_delay: Union[str, None] = None
 
     def __post_init__(self):
         super().__post_init__()

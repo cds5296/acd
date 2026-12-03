@@ -9,7 +9,10 @@ def test_type_and_interval_follow_fields_instead_of_display_name(code, name):
     raw = bytearray(793)
     struct.pack_into('<HI', raw, 0, code, 83000)
     raw[323] = 1
-    assert connection_fields('Arbitrary', raw) == dict(Name='Arbitrary', Type=name, RPI='83000', Unicast='false')
+    expected = dict(Name='Arbitrary', Type=name, RPI='83000', Unicast='false')
+    if code in (28, 29):
+        expected['MaxObservedNetworkDelay'] = '0'
+    assert connection_fields('Arbitrary', raw) == expected
     raw[323] = 2
     assert connection_fields('Arbitrary', raw)['Unicast'] == 'true'
     raw[323] = 0
