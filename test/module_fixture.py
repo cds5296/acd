@@ -27,7 +27,7 @@ def _component(oid, parent, name, record, excluded_word=False, trailer=b''):
 
 
 def module_acd(directory, descriptors, *, final_padding=True, profile=None,
-               revision=166, excluded_word=False, profile_revision=36, trailer=b''):
+               revision=166, excluded_word=False, profile_revision=36, trailer=b'', name='TestModule'):
     source = Path(__file__).resolve().parents[1] / 'resources' / 'ACDTestsWithAOI.ACD'
     export = ExportL5x(source, str(directory / 'source-db'))
     try:
@@ -61,7 +61,7 @@ def module_acd(directory, descriptors, *, final_padding=True, profile=None,
     compressed = files['Comps.Dat'].startswith(b'\x1f\x8b')
     dat = gzip.decompress(files['Comps.Dat']) if compressed else files['Comps.Dat']
     dat = bytearray(dat[:struct.unpack_from('<I', dat, 8)[0] + 1])
-    dat.extend(_component(0xc0debeef, collection, 'TestModule', rx, excluded_word, trailer))
+    dat.extend(_component(0xc0debeef, collection, name, rx, excluded_word, trailer))
     if profile is not None:
         instance, xml = profile
         data = bytearray(82)

@@ -1748,10 +1748,8 @@ class ModuleBuilder(L5xElementBuilder):
         parent_port   = struct.unpack("<H", e1[0x1A:0x1C])[0]
         slot          = struct.unpack("<I", e1[0x1C:0x20])[0]
 
-        # Hash-named modules are drive peripheral expansion cards. The ACD binary stores
-        # them with ProductType=123 and site-specific ProductCodes, but Logix exports them
-        # all as PT=0 PC=28 (RHINOBP-DRIVE-PERIPHERAL-MODULE) without a Name attribute.
-        if name == "?":
+        # The drive peripheral convention does not apply to unnamed I/O modules.
+        if name == "?" and product_type == 123:
             product_type = 0
             product_code = 28
 
