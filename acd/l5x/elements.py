@@ -1908,11 +1908,12 @@ class ModuleBuilder(L5xElementBuilder):
             )
         except ValueError as exc:
             module._safety_network_problem = str(exc)
-        if r.record_format_version == 166 and len(e1) == 946:
+        if (r.record_format_version, len(e1)) in ((166, 946), (169, 950), (174, 1504)):
             from acd.l5x.connection_fields import module_connections
             module._source_connections, module._connection_issues, module._linked_descriptors = module_connections(
                 self._cur, self._object_id, name, self._connection_symbols,
                 identity=(vendor, product_type, product_code, major, minor), profile=profile)
+        if r.record_format_version == 166 and len(e1) == 946:
             module._config_reference = [bytes(a.value) for a in r.extended_records if a.attribute_id == 0x13e]
             if not module._config_reference and getattr(r, '_terminal_config_reference', False):
                 address = struct.unpack_from('<I', e1, 32)[0]

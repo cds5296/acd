@@ -13,7 +13,7 @@ TAG_LINK_TYPES = {9, 10, 30, 31}
 
 def descriptor(raw):
     record = RxGeneric.from_bytes(bytes(raw))
-    if record.cip_type != 0x69 or record.record_format_version != 41:
+    if record.cip_type != 0x69 or record.record_format_version not in (41, 42):
         raise ValueError('Unsupported connection record revision or class')
     fields = {}
     for attr in record.extended_records:
@@ -21,7 +21,7 @@ def descriptor(raw):
             raise ValueError('Duplicate connection attribute')
         fields[attr.attribute_id] = bytes(attr.value)
     meta = fields.get(1, b'')
-    if len(meta) != 793:
+    if len(meta) != {41: 793, 42: 797}[record.record_format_version]:
         raise ValueError('Unsupported connection metadata size')
     return meta, fields, terminal_reference(raw, record, record.extended_records)
 
