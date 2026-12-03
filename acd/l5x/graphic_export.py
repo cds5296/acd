@@ -29,7 +29,7 @@ def ordered(items):
     return sorted(items, key=lambda item: item["label"])
 
 
-def append_notes(content, ids, next_id, boxes, attachments):
+def append_notes(content, ids, next_id, boxes, attachments, *, unsigned_y=False):
     unavailable = set()
     for box in ordered(boxes):
         if box["object_id"] in ids:
@@ -40,7 +40,8 @@ def append_notes(content, ids, next_id, boxes, attachments):
             next_id += 1
             continue
         text = box["text"].replace("\r\n", "\n").replace("\r", "\n")
-        content.append(element("TextBox", dict(ID=next_id, X=box["x"], Y=box["y"]),
+        y = box["y"] & 0xFFFFFFFF if unsigned_y else box["y"]
+        content.append(element("TextBox", dict(ID=next_id, X=box["x"], Y=y),
                                [element("Text", {}, [cdata(text)])]))
         next_id += 1
     for link in sorted(attachments, key=lambda a: (ids[a["source"]], ids[a["destination"]])):
@@ -99,7 +100,8 @@ def fbd_xml(cursor, routine_id, paper, issues):
                 attrs["ToParam"] = wire["to_param"]
             content.append(element("Wire", attrs))
 
-        next_id = append_notes(content, ids, next_id, sheet["text_boxes"], sheet["attachments"])
+        next_id = append_notes(content, ids, next_id, sheet["text_boxes"], sheet["attachments"],
+                               unsigned_y=True)
         sheets.append(element("Sheet", {"Number": sheet["number"]}, content or None))
     return element("FBDContent", paper, sheets)
 
