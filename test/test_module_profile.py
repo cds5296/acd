@@ -49,27 +49,28 @@ def test_malformed_or_ambiguous_profile_is_rejected(payload):
     with attribute_layout('complete-counted'), pytest.raises(ValueError):
         owned_profile({0:record(0,payload)}, bytes(946))
 
-def prefix_record(prefix):
+def prefix_record(prefix, revision=36):
     raw = bytearray(82)
-    struct.pack_into('<HHH', raw, 8, 36, 0x6a, 7)
-    for key, size in [(1,286),(100,16),(101,2)]:
+    struct.pack_into('<HHH', raw, 8, revision, 0x6a, 7)
+    for key, size in [(1,{36:286, 38:288}[revision]),(100,16),(101,2)]:
         raw.extend(struct.pack('<II',key,size) + bytes(size))
     raw.extend(struct.pack('<II',102,len(prefix)+4) + prefix)
     struct.pack_into('<II',raw,74,len(raw)-74,4)
     return bytes(raw)
 
 
-def test_only_completed_children_survive_a_bounded_profile_prefix():
+@pytest.mark.parametrize('revision', [36, 38])
+def test_only_completed_children_survive_a_bounded_profile_prefix(revision):
     meta = bytearray(946)
     struct.pack_into('<I', meta, 36, 7)
     prefix = b'<in><Port Id="2" Type="EN" Addr="192.0.2.1" Ups="True"/></in><public><Vendor>ok</Vendor></pub'
-    result = owned_profile({7:prefix_record(prefix)},meta)
+    result = owned_profile({7:prefix_record(prefix, revision)},meta)
     assert result.bounded_prefix and result.properties == '<Vendor>ok</Vendor>'
     assert result.ports[2].address == '192.0.2.1'
     for bad in [b'<in><Port Id="2" Type="EN"</', b'<in><![CDATA[</', b'<in><!--</',
                 b'<in><Port Id="1" Type="ICP"/></public']:
         with pytest.raises(ValueError):
-            owned_profile({7:prefix_record(bad)},meta)
+            owned_profile({7:prefix_record(bad, revision)},meta)
 
 
 def test_implicit_upstream_requires_a_unique_matching_parent_transport():
